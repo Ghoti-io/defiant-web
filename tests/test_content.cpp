@@ -680,6 +680,22 @@ TEST_F(ContentFields, EveryTypedValueIsSavedAndShownAsTheCoreHoldsIt) {
               !Has(again.body, "<option value=\"true\" selected>"));
 }
 
+TEST_F(ContentFields, AReferenceLabelTooLongToShowIsCutBetweenCharacters) {
+  OpenTyped();
+  /* "site.recipe: " is 13 bytes of the 80 a label holds, leaving 67 for the
+   * name. 66 ASCII bytes and then two-byte characters put a character across
+   * the 67th byte, which a byte cut would split. */
+  const std::string name = std::string(66, 'a') + "\xC3\xA9\xC3\xA9\xC3\xA9";
+  const std::string made = Make(ada_, name);
+  const std::string rid = made.substr(made.rfind('/') + 1);
+  Reply listed = Get(StartNew(ada_, kInvoice).c_str(), ada_);
+  ASSERT_TRUE(Has(listed.body, ("value=\"" + rid + "\"").c_str()));
+  EXPECT_TRUE(Has(listed.body, ("label=\"site.recipe: " + std::string(66, 'a') + "\"").c_str()))
+      << "the character that does not fit is left out whole";
+  EXPECT_FALSE(Has(listed.body, ("site.recipe: " + std::string(66, 'a') + "\xC3\"").c_str()))
+      << "never half of it";
+}
+
 TEST_F(ContentFields, ACustomerOnlyTheEditorMaySeeIsNotOfferedAndNotAccepted) {
   OpenTyped();
   const std::string made = Make(ada_, "Secret soup");

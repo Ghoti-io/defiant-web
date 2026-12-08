@@ -748,6 +748,27 @@ static void label_of(struct Ctx * c, const char * type, const char * id, char * 
   }
 }
 
+/* "type: name" into out, cut to fit between characters, never inside one, the
+ * way a list cell is. The caller passes a type of at most CONTENT_TYPE_MAX
+ * bytes (refs_load skips longer ones) and a cap of CONTENT_CELL_MAX + 1, so
+ * the type and the ": " always fit whole; only the name is ever cut. */
+_Static_assert(CONTENT_TYPE_MAX + 2 <= CONTENT_CELL_MAX, "a label holds any type and \": \"");
+static void ref_label(char * out, size_t cap, const char * type, const char * name) {
+  size_t tn = strlen(type);
+  size_t nn = strlen(name);
+  size_t room = cap - 1 - tn - 2;
+  memcpy(out, type, tn);
+  memcpy(out + tn, ": ", 2);
+  if (nn > room) {
+    nn = room;
+    while (nn > 0 && ((unsigned char)name[nn] & 0xC0) == 0x80) {
+      nn--;
+    }
+  }
+  memcpy(out + tn + 2, name, nn);
+  out[tn + 2 + nn] = '\0';
+}
+
 /* The entities the person may see, of every content type, with a name to know
  * each by: what a reference field offers. A reference may name any entity, so
  * the list is of all the types the person can read. It is bounded; an id typed
@@ -795,8 +816,7 @@ static void refs_load(struct Ctx * c, struct Refs * r) {
       }
       label_of(c, type, ids[i], text, sizeof text);
       memcpy(r->id[r->n], ids[i], GDEFCORE_PUBLIC_ID_LEN + 1);
-      snprintf(r->label[r->n], sizeof r->label[r->n], "%s: %s", type,
-          text[0] != '\0' ? text : ids[i]);
+      ref_label(r->label[r->n], sizeof r->label[r->n], type, text[0] != '\0' ? text : ids[i]);
       r->n++;
     }
     gdefcore_ids_free(c->catalog, ids, nids);
