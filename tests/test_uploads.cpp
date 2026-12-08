@@ -250,6 +250,37 @@ TEST_F(Uploads, AFileIsPostedByAFormListedAndGivenBackToItsUploaderAlone) {
   EXPECT_EQ(404, Get("/files/short", ada_).status);
 }
 
+TEST_F(Uploads, AFileNameTooLongForTheHeaderIsCutBetweenCharacters) {
+  Open();
+  /* The plain form holds 60 bytes: 59 and a two-byte character puts that
+   * character across the end, which a byte cut would split. */
+  const std::string e_acute = "\xC3\xA9";
+  EXPECT_EQ(303, Upload(ada_, std::string(59, 'a') + e_acute + ".png", "image/png", kPng).status);
+  std::string got = HeaderValue(Get(("/files/" + FirstId(ada_)).c_str(), ada_), "Content-Disposition");
+  EXPECT_NE(std::string::npos, got.find("filename=\"" + std::string(59, 'a') + "\"")) << got;
+  const std::string ext = "filename*=UTF-8''" + std::string(59, 'a');
+  ASSERT_NE(std::string::npos, got.find(ext)) << got;
+  EXPECT_EQ(got.size(), got.find(ext) + ext.size()) << "half a character was sent: " << got;
+}
+
+TEST_F(Uploads, AnEncodedFileNameIsAlsoCutBetweenCharacters) {
+  Open();
+  /* The encoded form holds 140 characters and each of these takes six: 23 fit
+   * whole, and the 24th would be split after its first byte. */
+  std::string name, whole;
+  for (int i = 0; i < 28; i++) {
+    name += "\xC3\xA9";
+  }
+  for (int i = 0; i < 23; i++) {
+    whole += "%C3%A9";
+  }
+  EXPECT_EQ(303, Upload(ada_, name, "image/png", kPng).status);
+  std::string got = HeaderValue(Get(("/files/" + FirstId(ada_)).c_str(), ada_), "Content-Disposition");
+  const std::string ext = "filename*=UTF-8''" + whole;
+  ASSERT_NE(std::string::npos, got.find(ext)) << got;
+  EXPECT_EQ(got.size(), got.find(ext) + ext.size()) << got;
+}
+
 TEST_F(Uploads, AnActiveTypeIsNeverServedAsItselfFromTheSitesOwnAddress) {
   Open();
   EXPECT_EQ(303, Upload(ada_, "page.html", "text/html", "<script>alert(1)</script>").status);

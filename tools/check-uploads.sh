@@ -44,6 +44,7 @@ S=src/server.c
 T_BAD='Uploads.ABodyThatIsNotAWellFormedMultipartIsReadAsNothing'
 T_POST='Uploads.AFileIsPostedByAFormListedAndGivenBackToItsUploaderAlone'
 T_ACTIVE='Uploads.AnActiveTypeIsNeverServedAsItselfFromTheSitesOwnAddress'
+T_LONG='Uploads.AFileNameTooLongForTheHeaderIsCutBetweenCharacters'
 T_TOKEN='Uploads.AFormWithNoTokenOrAnotherPersonsTokenStoresNothing'
 T_PERM='Uploads.APersonWhoMayNotUploadIsToldWhatAPageThatIsNotThereIsTold'
 T_OFF='Uploads.UploadsAreOffUntilTheyAreBoundAndStaySoWhenUnbound'
@@ -152,8 +153,12 @@ plant served-file-has-no-sandbox $F testUploads "$T_POST" \
   '  out->csp = NULL;'
 
 plant file-name-header-not-made-safe $F testUploads "$T_POST" \
-  "                            : '_');" \
-  '                            : c);'
+  "      plain[n++] = (char)(unreserved(c) ? c : '_');" \
+  '      plain[n++] = (char)c;'
+
+plant file-name-cut-inside-a-character $F testUploads "$T_LONG" \
+  '    while (((unsigned char)name[i + len] & 0xC0) == 0x80) {' \
+  '    while (0) {'
 
 plant served-file-may-be-sniffed $S testUploads "$T_POST" \
   '      pub.nosniff = 1;

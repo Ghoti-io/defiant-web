@@ -329,31 +329,50 @@ static int inline_type(const char * media) {
          strcmp(media, "image/gif") == 0 || strcmp(media, "image/webp") == 0;
 }
 
+/* A byte a file name may carry as itself in either form. */
+static int unreserved(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
+         c == '-' || c == '_';
+}
+
+/* Both forms of the file name are bounded, and each stops between characters:
+ * a name cut inside one would send bytes that are not UTF-8. */
 static void disposition_of(const char * name, int inline_ok, char * out, size_t cap) {
-  char plain[GDEFCORE_UPLOAD_NAME_MAX + 1];
-  char enc[3 * GDEFCORE_UPLOAD_NAME_MAX + 1];
-  size_t i;
+  char plain[61];
+  char enc[141];
+  size_t i = 0;
   size_t n = 0;
   size_t e = 0;
-  for (i = 0; name[i] != '\0' && n < 60 && e < 140; i++) {
-    unsigned char c = (unsigned char)name[i];
-    plain[n++] = (char)((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                        (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
-                            ? c
-                            : '_');
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-        c == '.' || c == '-' || c == '_' || c == '~') {
-      enc[e++] = (char)c;
-    } else {
-      static const char hex[] = "0123456789ABCDEF";
-      enc[e++] = '%';
-      enc[e++] = hex[c >> 4];
-      enc[e++] = hex[c & 15];
+  while (name[i] != '\0') {
+    size_t len = 1;
+    size_t need = 0;
+    size_t k;
+    while (((unsigned char)name[i + len] & 0xC0) == 0x80) {
+      len++;
     }
+    for (k = 0; k < len; k++) {
+      need += unreserved((unsigned char)name[i + k]) || name[i + k] == '~' ? 1 : 3;
+    }
+    if (n + len >= sizeof plain || e + need >= sizeof enc) {
+      break;
+    }
+    for (k = 0; k < len; k++) {
+      unsigned char c = (unsigned char)name[i + k];
+      plain[n++] = (char)(unreserved(c) ? c : '_');
+      if (unreserved(c) || c == '~') {
+        enc[e++] = (char)c;
+      } else {
+        static const char hex[] = "0123456789ABCDEF";
+        enc[e++] = '%';
+        enc[e++] = hex[c >> 4];
+        enc[e++] = hex[c & 15];
+      }
+    }
+    i += len;
   }
   plain[n] = '\0';
   enc[e] = '\0';
-  snprintf(out, cap, "%s; filename=\"%.60s\"; filename*=UTF-8''%.150s", inline_ok ? "inline" : "attachment",
+  snprintf(out, cap, "%s; filename=\"%s\"; filename*=UTF-8''%s", inline_ok ? "inline" : "attachment",
       plain, enc);
 }
 
