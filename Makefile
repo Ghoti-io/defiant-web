@@ -442,10 +442,9 @@ $(error ghoti.io-defiant-test was not found by pkg-config. The response-scanner 
 endif
 endif
 INCLUDE += $(CORE_CFLAGS) $(HTTP_CFLAGS) $(CUTIL_CFLAGS) $(MEM_CFLAGS) $(SQLITE_CFLAGS) $(DEFTEST_CFLAGS)
+# The tests open the memory backend, so their links add $(MEM_LIBS). The shared
+# library does not.
 DEP_LIBS := $(CORE_LIBS) $(HTTP_LIBS) $(CUTIL_LIBS)
-# Tests open the memory backend. The shared library does not.
-ARCHIVE_CFLAGS :=
-ARCHIVE_LIBS := $(MEM_LIBS)
 # The storage the core was built against has to be the one the link searches
 # first. A later -L from cutil would otherwise select an older port.
 STOR_PC ?= ghoti.io-defiant-storage$(BRANCH)
@@ -686,7 +685,7 @@ $(APP_DIR)/$2$(EXE_EXTENSION): $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) \
 		$(APP_DIR)/$(STATIC_TARGET) | $(APP_DIR)/$(TARGET)
 	@printf "\n### Linking Test: $2 ###\n"
 	@mkdir -p $$(@D)
-	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(MEMLIBRARY) $(DEP_LIBS) $(ARCHIVE_LIBS) $(DEFTEST_LIBS) $(SQLITE_LIBS) $(TESTFLAGS)
+	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(MEMLIBRARY) $(DEP_LIBS) $(MEM_LIBS) $(DEFTEST_LIBS) $(SQLITE_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -1001,10 +1000,6 @@ else
 	@printf "check-symbols: skipped (Linux only)\n"
 endif
 
-$(APP_DIR)/readzip: tests/read_zip.c
-	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(ARCHIVE_CFLAGS) -o $@ $< $(ARCHIVE_LIBS)
-
 check-noveto: ## Fail if the template veto, or the per-kind edit permission, is named anywhere; with a plant
 	@tools/check-noveto.sh .
 check-plants: ## Plants in scratch copies of the server turn the scanner and cross-tenant tests red, by name
@@ -1285,9 +1280,6 @@ ASAN_MEMLIBRARY := -L $(ASAN_APP_DIR) -l$(SUITE)-$(PROJECT)$(BRANCH)-asan
 
 ASAN_CFLAGS := $(CFLAGS) $(ASAN_UBSAN_FLAGS) -DGDEFWEB_BUILD -DGDEFWEB_TEST_BUILD
 
-$(ASAN_APP_DIR)/readzip: tests/read_zip.c
-	@mkdir -p $(@D)
-	$(CC) $(ASAN_CFLAGS) $(ARCHIVE_CFLAGS) -o $@ $< $(ARCHIVE_LIBS)
 ASAN_CXXFLAGS := $(CXXFLAGS) $(ASAN_UBSAN_FLAGS)
 ASAN_LDFLAGS := $(LDFLAGS) $(ASAN_UBSAN_FLAGS)
 ifeq ($(UNAME_S), Linux)
@@ -1325,7 +1317,7 @@ ASAN_TEST_OBJ_$1 := $(ASAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
 $(ASAN_APP_DIR)/$2$(EXE_EXTENSION): $$(ASAN_TEST_OBJ_$1) $(ASAN_APP_DIR)/$(ASAN_TARGET)
 	@printf "\n### Linking ASan Test: $2 ###\n"
 	@mkdir -p $$(@D)
-	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_LDFLAGS) $(ASAN_MEMLIBRARY) $(DEP_LIBS) $(ARCHIVE_LIBS) $(DEFTEST_LIBS) $(SQLITE_LIBS) $(TESTFLAGS)
+	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_LDFLAGS) $(ASAN_MEMLIBRARY) $(DEP_LIBS) $(MEM_LIBS) $(DEFTEST_LIBS) $(SQLITE_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -1338,8 +1330,7 @@ ASAN_TEST_EXECUTABLES := $(addprefix $(ASAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSIO
 # fails test-asan while `make test` passes; that went unseen until someone ran
 # test-asan, because nothing else built the tree. So `make test` builds every
 # ASan+UBSan test program, the sanitized library objects, the test objects and
-# the links, without running them: running is test-asan's job. The
-# ASan readzip helper is left out, as test-asan leaves it out. Linux only,
+# the links, without running them: running is test-asan's job. Linux only,
 # where the sanitizer is part of the toolchain.
 check-sanitizer-build: ## Fail if the ASan+UBSan test programs stop building
 ifeq ($(OS_NAME), Linux)
@@ -1362,7 +1353,6 @@ test-asan: $(ASAN_TEST_EXECUTABLES)
 		printf "\033[0;30;43m\n### Running %s (ASan+UBSan) ###\033[0m\n\n" "$$test_name"; \
 		LD_PRELOAD="$(ASAN_RUNTIME)$${LD_PRELOAD:+:$$LD_PRELOAD}" \
 		LD_LIBRARY_PATH="$(ASAN_APP_DIR):$(LIB_INSTALL_PATH)/$(SUITE):$(CORE_LD_PATH):$(STOR_LD_PATH):$(DEP_LD_PATH)" \
-		GDEFWEB_READZIP="$(ASAN_APP_DIR)/readzip" \
 			$$test_exe --gtest_brief=1 || exit 1; \
 	done
 	@printf "\033[0;32m\nASan+UBSan suite clean.\033[0m\n"
