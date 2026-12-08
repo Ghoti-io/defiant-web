@@ -1567,11 +1567,11 @@ coverage: ## Build instrumented, run the tests, and report line coverage
 # clean. Nothing looks wrong. The contamination is latent in the objects: a
 # later plain `make` finds them newer than their sources, does not rebuild
 # them, and the first time it has any reason to RELINK it produces a .so with
-# three undefined gcov symbols. bootstrap.sh installs that, and every
-# downstream library fails to link.
+# three undefined gcov symbols. Installing that makes every downstream library
+# fail to link.
 #
-# That happened. It broke the shared prefix for the whole workspace and was
-# found by a sibling project failing to link, not by anything here - measured
+# That happened. It was found by a downstream project failing to link, not by
+# anything here - measured
 # afterwards: instrumented object 3 gcov refs, the .so beside it 0, the same
 # .so after a relink 3.
 #
