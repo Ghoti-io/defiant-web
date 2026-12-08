@@ -39,7 +39,9 @@
 #include <ghoti.io/defiant-core/menu.h>
 #include <ghoti.io/defiant-test/defiant-test.h>
 
-#include <regex>
+#include <cctype>
+#include <map>
+#include <string>
 
 namespace {
 
@@ -385,13 +387,39 @@ TEST_F(MenuEditor, TheEditorIsOperableWithTheKeyboardAlone) {
   std::string script = Script();
   /* The script's key map, read from the source the page loads: Alt+Shift and an
    * arrow key, each naming the action of the button of that name. */
-  std::smatch m;
-  ASSERT_TRUE(std::regex_search(script, m, std::regex("var KEYS = \\{([^}]*)\\};"))) << script;
+  /* Read with a plain scan, not <regex>: libstdc++'s regex compiler draws a
+   * -Wmaybe-uninitialized from GCC at -O1 under the sanitizers. */
+  const std::string open = "var KEYS = {";
+  const size_t from = script.find(open);
+  ASSERT_NE(std::string::npos, from) << script;
+  const size_t to = script.find("};", from);
+  ASSERT_NE(std::string::npos, to) << script;
+  const std::string body = script.substr(from + open.size(), to - from - open.size());
+  ASSERT_EQ(std::string::npos, body.find('}')) << body;
   std::map<std::string, std::string> keys;
-  std::string body = m[1];
-  const std::regex pair_re("\"(Arrow[A-Za-z]+)\": \"([a-z]+)\"");
-  for (std::sregex_iterator it(body.begin(), body.end(), pair_re), end; it != end; ++it) {
-    keys[(*it)[1]] = (*it)[2];
+  /* Each entry is "Arrow<letters>": "<lowercase>". */
+  for (size_t at = 0; (at = body.find("\"Arrow", at)) != std::string::npos;) {
+    size_t k = at + 1;
+    size_t e = k + 5;
+    while (e < body.size() && std::isalpha(static_cast<unsigned char>(body[e]))) {
+      e++;
+    }
+    const std::string sep = "\": \"";
+    if (e == k + 5 || body.compare(e, sep.size(), sep) != 0) {
+      at = e;
+      continue;
+    }
+    size_t v = e + sep.size();
+    size_t w = v;
+    while (w < body.size() && body[w] >= 'a' && body[w] <= 'z') {
+      w++;
+    }
+    if (w == v || w >= body.size() || body[w] != '"') {
+      at = w;
+      continue;
+    }
+    keys[body.substr(k, e - k)] = body.substr(v, w - v);
+    at = w + 1;
   }
   EXPECT_EQ((std::map<std::string, std::string>{{"ArrowDown", "down"}, {"ArrowLeft", "outdent"},
                 {"ArrowRight", "indent"}, {"ArrowUp", "up"}}),
