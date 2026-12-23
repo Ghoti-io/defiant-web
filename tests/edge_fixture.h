@@ -95,6 +95,7 @@ struct Exchange {
   std::string response;
   int client_done;
   int fail;
+  int v6;
 };
 
 void ClientFiber(void * arg) {
@@ -103,16 +104,22 @@ void ClientFiber(void * arg) {
   GCU_Socket_Address addr;
   GCU_Loop_Op op;
   uint8_t ip[4] = {127, 0, 0, 1};
+  uint8_t ip6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
   char buf[4096];
   ex->fail = 0;
   ex->client_done = 0;
-  if (gcu_socket_create(&sock, GCU_SOCKET_IPV4, GCU_SOCKET_STREAM, NULL) !=
+  if (gcu_socket_create(&sock, ex->v6 ? GCU_SOCKET_IPV6 : GCU_SOCKET_IPV4,
+          GCU_SOCKET_STREAM, NULL) !=
       GCU_SOCKET_OK) {
     ex->fail = 1;
     ex->client_done = 1;
     return;
   }
-  gcu_socket_address_ipv4(&addr, ip, ex->port);
+  if (ex->v6) {
+    gcu_socket_address_ipv6(&addr, ip6, 0, ex->port);
+  } else {
+    gcu_socket_address_ipv4(&addr, ip, ex->port);
+  }
   gcu_loop_op_init(&op, NULL, NULL);
   if (gcu_loop_connect(ex->loop, &op, sock, &addr) != GCU_LOOP_OK ||
       gcu_loop_fiber_wait(&op) != GCU_LOOP_OK ||
@@ -392,11 +399,13 @@ class Edge : public ::testing::Test {
   std::string saved_secret_;
   std::string saved_secret_file_;
   std::string saved_config_;
+  std::string saved_site_hosts_;
   int had_listen_;
   int had_proxies_;
   int had_secret_;
   int had_secret_file_;
   int had_config_;
+  int had_site_hosts_;
 
   void Remember(const char * name, std::string * saved, int * had) {
     const char * cur = getenv(name);
@@ -425,9 +434,11 @@ class Edge : public ::testing::Test {
     Remember("DEFIANT_SECRET", &saved_secret_, &had_secret_);
     Remember("DEFIANT_SECRET_FILE", &saved_secret_file_, &had_secret_file_);
     Remember("DEFIANT_CONFIG", &saved_config_, &had_config_);
+    Remember("DEFIANT_SITE_HOSTS", &saved_site_hosts_, &had_site_hosts_);
     UnsetEnv("DEFIANT_SECRET");
     UnsetEnv("DEFIANT_SECRET_FILE");
     UnsetEnv("DEFIANT_CONFIG");
+    UnsetEnv("DEFIANT_SITE_HOSTS");
     UnsetEnv("DEFIANT_TRUSTED_PROXIES");
     ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &registry_));
     ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &site_));
@@ -448,6 +459,7 @@ class Edge : public ::testing::Test {
     Restore("DEFIANT_SECRET", saved_secret_, had_secret_);
     Restore("DEFIANT_SECRET_FILE", saved_secret_file_, had_secret_file_);
     Restore("DEFIANT_CONFIG", saved_config_, had_config_);
+    Restore("DEFIANT_SITE_HOSTS", saved_site_hosts_, had_site_hosts_);
   }
 
   void Listen(const char * proxies) {
@@ -475,9 +487,10 @@ class Edge : public ::testing::Test {
 
   /* As Listen(), with the cookie policy @p options (NULL: the defaults). The
    * session cookie then has the name that policy gives. */
-  void ListenWith(const char * proxies, const GDEFWEB_Server_Options * options) {
+  void ListenWith(const char * proxies, const GDEFWEB_Server_Options * options,
+      const char * listen = "127.0.0.1:0") {
     GDEFCORE_Inst_Config * config = NULL;
-    SetEnv("DEFIANT_LISTEN", "127.0.0.1:0");
+    SetEnv("DEFIANT_LISTEN", listen);
     if (proxies == NULL) {
       UnsetEnv("DEFIANT_TRUSTED_PROXIES");
     } else {
@@ -546,6 +559,7 @@ class Edge : public ::testing::Test {
     ex.fail = 0;
     EXPECT_EQ(GDEFWEB_OK, gdefweb_server_local(server_, &local));
     ex.port = local.port;
+    ex.v6 = local.family == GCU_SOCKET_IPV6;
     EXPECT_EQ(GDEFWEB_OK, gdefweb_server_accept_one(server_));
     EXPECT_EQ(GCU_FIBER_OK,
         gcu_fiber_create(&fiber, ClientFiber, &ex, GCU_FIBER_DEFAULT_STACK_SIZE,

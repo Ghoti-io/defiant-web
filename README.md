@@ -122,8 +122,9 @@ cannot be opened.
 
 ## Good to know
 
-- **Use the exact address.** The site answers only to the address it listens on.
-  With the settings above, `http://localhost:8080/` is a 404.
+- **Name your domain.** The site answers to the address it listens on, and to
+  `localhost` when that is a loopback address. For any other name, set
+  [`DEFIANT_SITE_HOSTS`](documentation/running.md#which-site-answers).
 - **There is no HTTPS.** By default the sign-in cookie is sent only over HTTPS, so
   signing in over plain HTTP needs `plain-loopback`, which works only on your own
   machine.
@@ -150,7 +151,7 @@ Defiant Web has not had its first release, so its API can still change. The
 `defiant` program is for trying Defiant on your own machine. It does not do these
 things yet:
 
-- answer to a domain name, or create a second site
+- create a second site
 - use PostgreSQL (it uses SQLite, or memory)
 - accept uploads or run modules (the library can, from a program of your own)
 

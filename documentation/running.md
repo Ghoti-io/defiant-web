@@ -10,6 +10,7 @@ The `defiant` program takes no arguments. It reads these environment variables:
 | Variable | What it does | When it is not set |
 | --- | --- | --- |
 | `DEFIANT_LISTEN` | The address and port to listen on, such as `127.0.0.1:8080` | Nothing is bound and the program stops |
+| `DEFIANT_SITE_HOSTS` | Host names the first site answers to, separated by commas, such as `example.com,www.example.com` | Only the names under [Which site answers](#which-site-answers) |
 | `DEFIANT_DATA` | The directory for the SQLite files; it is created if its parent exists | Everything is kept in memory and lost when the program stops |
 | `DEFIANT_SECRET_FILE` | A file of exactly 32 random bytes, the key that protects every other key | See below |
 | `DEFIANT_SECRET` | The same key as 64 hex characters; it wins over the file | See below |
@@ -19,7 +20,8 @@ The `defiant` program takes no arguments. It reads these environment variables:
 | `DEFIANT_TRUSTED_PROXIES` | The proxies whose forwarded headers are believed | None are |
 | `DEFIANT_CONFIG` | A TOML file with settings in it | No file is read |
 
-The TOML file can hold `LISTEN`, `TRUSTED_PROXIES`, `SECRET` and `SECRET_FILE`:
+The TOML file can hold `LISTEN`, `SITE_HOSTS`, `TRUSTED_PROXIES`, `SECRET` and
+`SECRET_FILE`:
 the names above without `DEFIANT_`. The environment wins over the file. The
 other settings are read only from the environment.
 
@@ -43,12 +45,25 @@ that compiled ahead of its requests would show the first ahead of the second.
 
 ## Which site answers
 
-A request is matched to a site by its host name. The first site answers only to
-the address in `DEFIANT_LISTEN` as it was bound: a server listening on
-`127.0.0.1` answers `http://127.0.0.1:8080/` and gives a 404 for
-`http://localhost:8080/`. A site made with `gdefcore_inst_tenant_create()`
-answers to the name it was given. The `defiant` program has no command that
-makes one.
+A request is matched to a site by the host name in its `Host` header, or in
+`X-Forwarded-Host` from a trusted proxy. The port is ignored. A site made with
+`gdefcore_inst_tenant_create()` answers to the name it was given. The `defiant`
+program has no command that makes one.
+
+The first site answers to:
+
+- the address in `DEFIANT_LISTEN`
+- `localhost`, when that address is a loopback one (`127.x.x.x` or `::1`)
+- each name in `DEFIANT_SITE_HOSTS`, in any letter case
+
+Any other name is a 404. To serve the first site under a domain, name it:
+
+```bash
+export DEFIANT_SITE_HOSTS=example.com,www.example.com
+```
+
+Write names without a port, a scheme or a trailing dot. A server listening on
+every address (`0.0.0.0` or `::`) needs the names too.
 
 `/alive` and `/ready` are answered before a site is chosen. `/alive` is 200
 while the server is listening, and `/ready` is 200 once an installation is

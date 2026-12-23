@@ -23,10 +23,10 @@
  * @brief One HTTP listener for an installation.
  * @stability free
  *
- * The listener reads `DEFIANT_LISTEN` and `DEFIANT_TRUSTED_PROXIES` from a
- * configuration the caller already loaded. An empty listen value binds
- * nothing. The installation is open when a caller attaches one. Health
- * paths are answered before a tenant is resolved.
+ * The listener reads `DEFIANT_LISTEN`, `DEFIANT_TRUSTED_PROXIES` and
+ * `DEFIANT_SITE_HOSTS` from a configuration the caller already loaded. An
+ * empty listen value binds nothing. The installation is open when a caller
+ * attaches one. Health paths are answered before a tenant is resolved.
  *
  * The session cookie is secure unless the caller names otherwise. See
  * ::GDEFWEB_Server_Options.
@@ -110,7 +110,15 @@ GDEFWEB_API void gdefweb_server_options_default(GDEFWEB_Server_Options * out);
 /**
  * @brief Create a server from bootstrap settings.
  *
- * Copies `DEFIANT_LISTEN` and `DEFIANT_TRUSTED_PROXIES`. Does not bind.
+ * Copies `DEFIANT_LISTEN`, `DEFIANT_TRUSTED_PROXIES` and `DEFIANT_SITE_HOSTS`.
+ * Does not bind.
+ *
+ * A request's host that names no tenant is served by the default tenant when
+ * it is one of `DEFIANT_SITE_HOSTS` (a comma-separated list, matched without
+ * regard to case), the address the listener is bound to, or `localhost` when
+ * that address is a loopback one. An item of the list that is not a host name
+ * or a bare IPv6 address is ::GDEFWEB_ERR_INVALID and creates nothing.
+ *
  * @p config is not retained. @p options NULL means the secure options
  * (gdefweb_server_options_default()); it is not retained either, and a struct
  * of any size but its own, or a value outside an enumeration, is

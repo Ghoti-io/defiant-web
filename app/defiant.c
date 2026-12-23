@@ -25,7 +25,8 @@
  * the environment.
  *
  *   DEFIANT_LISTEN, DEFIANT_TRUSTED_PROXIES, DEFIANT_SECRET,
- *   DEFIANT_SECRET_FILE, DEFIANT_CONFIG   read by defiant-core
+ *   DEFIANT_SECRET_FILE, DEFIANT_SITE_HOSTS, DEFIANT_CONFIG
+ *                           read by defiant-core
  *   DEFIANT_DATA            directory for the SQLite files; empty means the
  *                           memory backend and nothing is kept
  *   DEFIANT_ADMIN_USER      the first admin, used only when the default
@@ -288,6 +289,12 @@ int main(void) {
     fprintf(stderr,
         "defiant: DEFIANT_COOKIE_TRANSPORT=plain-loopback needs DEFIANT_LISTEN "
         "to be a loopback address (127.x.x.x or ::1)\n");
+    goto done;
+  }
+  if (create_rc == GDEFWEB_ERR_INVALID) {
+    fprintf(stderr,
+        "defiant: DEFIANT_SITE_HOSTS is a comma-separated list of host names, "
+        "without ports\n");
     goto done;
   }
   if (create_rc != GDEFWEB_OK) {

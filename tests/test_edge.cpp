@@ -148,6 +148,117 @@ TEST_F(Edge, UntrustedForward) {
   EXPECT_EQ(std::string::npos, log.find("password"));
 }
 
+/* The default tenant's page is reached by these names and by no other. */
+TEST_F(Edge, LoopbackAnswersLocalhost) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst_, id));
+  InstallKit(id);
+  Publish(id, "hello-title", "Hello Title");
+  Listen(NULL);
+  for (const char * host : {"localhost", "LocalHost:8080", "127.0.0.1:8080"}) {
+    Reply page = Ask(Req("GET", "/hello-title", host, NULL, NULL), 20000);
+    EXPECT_EQ(200, page.status) << host;
+    EXPECT_NE(std::string::npos, page.body.find("Hello Title")) << host;
+  }
+  for (const char * host : {"127.0.0.2", "localhost.example", "example.test"}) {
+    EXPECT_EQ(404, Ask(Req("GET", "/hello-title", host, NULL, NULL), 20000).status)
+        << host;
+  }
+}
+
+/* A listener on every address is not a loopback one, so `localhost` is not a
+ * name of its first site. */
+TEST_F(Edge, WildcardListenerDoesNotAnswerLocalhost) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst_, id));
+  InstallKit(id);
+  Publish(id, "hello-title", "Hello Title");
+  ListenWith(NULL, NULL, "0.0.0.0:0");
+  EXPECT_EQ(404,
+      Ask(Req("GET", "/hello-title", "localhost", NULL, NULL), 20000).status);
+}
+
+TEST_F(Edge, SiteHostsNameTheFirstSite) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst_, id));
+  InstallKit(id);
+  Publish(id, "hello-title", "Hello Title");
+  SetEnv("DEFIANT_SITE_HOSTS", " example.test ,www.example.test,");
+  Listen(NULL);
+  for (const char * host : {"example.test", "WWW.Example.Test:8080"}) {
+    Reply page = Ask(Req("GET", "/hello-title", host, NULL, NULL), 20000);
+    EXPECT_EQ(200, page.status) << host;
+    EXPECT_NE(std::string::npos, page.body.find("Hello Title")) << host;
+  }
+  for (const char * host : {"example.tes", "a.example.test", "other.test"}) {
+    EXPECT_EQ(404, Ask(Req("GET", "/hello-title", host, NULL, NULL), 20000).status)
+        << host;
+  }
+  /* A sign-in posted under the name passes the origin check. */
+  Reply login = Ask(Req("POST", "/login", "example.test",
+                        "Origin: https://example.test\r\n"
+                        "Content-Type: application/x-www-form-urlencoded\r\n",
+                        "username=ada&password=secret"),
+      20000);
+  EXPECT_EQ(303, login.status);
+}
+
+/* A name a tenant was created with stays that tenant's. */
+TEST_F(Edge, TenantNameWinsOverSiteHosts) {
+  char first[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char acme[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst_, first));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_create(inst_, "acme.example", 12, "", 0, acme));
+  InstallKit(first);
+  InstallKit(acme);
+  Publish(first, "first-post", "First Title");
+  Publish(acme, "acme-post", "Acme Title");
+  SetEnv("DEFIANT_SITE_HOSTS", "acme.example");
+  Listen(NULL);
+  Reply page = Ask(Req("GET", "/", "acme.example", NULL, NULL), 20000);
+  EXPECT_NE(std::string::npos, page.body.find("Acme Title"));
+  EXPECT_EQ(std::string::npos, page.body.find("First Title"));
+}
+
+TEST_F(Edge, MalformedSiteHostsAreRefused) {
+  for (const char * bad : {"example.test:80", "http://example.test", "a b",
+           "[::1]", "example.test/", "ok.test,*.example.test"}) {
+    SetEnv("DEFIANT_SITE_HOSTS", bad);
+    EXPECT_EQ(GDEFWEB_ERR_INVALID, TryCreate(NULL, "127.0.0.1:0")) << bad;
+  }
+  SetEnv("DEFIANT_SITE_HOSTS", "a-b_c.example.test, 192.0.2.1, 2001:db8::1");
+  EXPECT_EQ(GDEFWEB_OK, TryCreate(NULL, "127.0.0.1:0"));
+}
+
+/* The address a listener is bound to is one address however it is written. */
+TEST_F(Edge, Ipv6LoopbackAnswersItsSpellings) {
+  GCU_Socket * probe = NULL;
+  GCU_Socket_Address addr;
+  const uint8_t ip6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  bool have = false;
+  if (gcu_socket_create(&probe, GCU_SOCKET_IPV6, GCU_SOCKET_STREAM, NULL) ==
+      GCU_SOCKET_OK) {
+    gcu_socket_address_ipv6(&addr, ip6, 0, 0);
+    have = gcu_socket_bind(probe, &addr) == GCU_SOCKET_OK;
+    gcu_socket_close(probe);
+  }
+  if (!have) {
+    GTEST_SKIP() << "no IPv6 loopback on this machine";
+  }
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst_, id));
+  InstallKit(id);
+  Publish(id, "hello-title", "Hello Title");
+  ListenWith(NULL, NULL, "[::1]:0");
+  for (const char * host : {"[::1]:8080", "[0:0:0:0:0:0:0:1]", "localhost"}) {
+    EXPECT_EQ(200, Ask(Req("GET", "/hello-title", host, NULL, NULL), 20000).status)
+        << host;
+  }
+  EXPECT_EQ(404,
+      Ask(Req("GET", "/hello-title", "127.0.0.1", NULL, NULL), 20000).status);
+}
+
 TEST_F(Edge, TrustedForward) {
   char acme[GDEFCORE_PUBLIC_ID_LEN + 1];
   char other[GDEFCORE_PUBLIC_ID_LEN + 1];

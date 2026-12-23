@@ -77,6 +77,8 @@ struct GDEFWEB_Server {
   size_t listen_len;
   char * proxies;
   size_t proxies_len;
+  char * site_hosts;
+  size_t site_hosts_len;
   GDEFCORE_Inst * inst;
   GDEFCORE_Host * host;
   uint8_t root[GDEFCORE_ACCOUNT_ROOT_LEN];
@@ -151,6 +153,7 @@ static int setting(const GDEFCORE_Inst_Config * config, const char * name,
 }
 
 static int parse_listen(const char * text, size_t n, GCU_Socket_Address * out);
+static int site_hosts_valid(const char * list, size_t list_len);
 
 void gdefweb_server_options_default(GDEFWEB_Server_Options * out) {
   if (out == NULL) {
@@ -195,8 +198,10 @@ GDEFWEB_Result gdefweb_server_create(const GDEFCORE_Inst_Config * config,
     GDEFWEB_Server ** out) {
   const char * listen = NULL;
   const char * proxies = NULL;
+  const char * site_hosts = NULL;
   size_t listen_len = 0;
   size_t proxies_len = 0;
+  size_t site_hosts_len = 0;
   GDEFWEB_Server_Options chosen;
   GDEFWEB_Server * server;
   if (config == NULL || out == NULL) {
@@ -214,7 +219,9 @@ GDEFWEB_Result gdefweb_server_create(const GDEFCORE_Inst_Config * config,
     chosen = *options;
   }
   if (!setting(config, "DEFIANT_LISTEN", &listen, &listen_len) ||
-      !setting(config, "DEFIANT_TRUSTED_PROXIES", &proxies, &proxies_len)) {
+      !setting(config, "DEFIANT_TRUSTED_PROXIES", &proxies, &proxies_len) ||
+      !setting(config, "DEFIANT_SITE_HOSTS", &site_hosts, &site_hosts_len) ||
+      !site_hosts_valid(site_hosts, site_hosts_len)) {
     return GDEFWEB_ERR_INVALID;
   }
   /* A cookie that may travel over plain HTTP is for a listener only this machine
@@ -237,7 +244,10 @@ GDEFWEB_Result gdefweb_server_create(const GDEFCORE_Inst_Config * config,
   server->proxies = dup_n(allocator, proxies, proxies_len);
   server->listen_len = listen_len;
   server->proxies_len = proxies_len;
+  server->site_hosts = dup_n(allocator, site_hosts, site_hosts_len);
+  server->site_hosts_len = site_hosts_len;
   if (server->listen == NULL || server->proxies == NULL ||
+      server->site_hosts == NULL ||
       gcu_loop_create(&server->loop, NULL) != GCU_LOOP_OK) {
     gdefweb_server_destroy(server);
     return GDEFWEB_ERR_OOM;
@@ -268,6 +278,7 @@ void gdefweb_server_destroy(GDEFWEB_Server * server) {
   wipe(server->attempts, sizeof server->attempts);
   mem_free(server->alloc, server->listen);
   mem_free(server->alloc, server->proxies);
+  mem_free(server->alloc, server->site_hosts);
   mem_free(server->alloc, server);
 }
 
@@ -540,21 +551,6 @@ static void first_item(const char * in, char * out, size_t cap) {
   out[o] = '\0';
 }
 
-static int listen_host(const GDEFWEB_Server * server, const char * host,
-    size_t n) {
-  char text[80];
-  if (server->listener == NULL || host == NULL) {
-    return 0;
-  }
-  if (server->local.family == GCU_SOCKET_IPV4) {
-    snprintf(text, sizeof text, "%u.%u.%u.%u", server->local.bytes[0],
-        server->local.bytes[1], server->local.bytes[2], server->local.bytes[3]);
-  } else {
-    peer_text(&server->local, text, sizeof text);
-  }
-  return n == strlen(text) && memcmp(host, text, n) == 0;
-}
-
 static int span_eq(const char * a, size_t an, const char * b) {
   size_t bn = strlen(b);
   return an == bn && (an == 0 || memcmp(a, b, an) == 0);
@@ -576,6 +572,102 @@ static int ascii_eq(const char * a, const char * b, size_t n) {
     }
   }
   return 1;
+}
+
+/* The next name in a comma-separated list, without its blanks. Returns 0 when
+ * the list is done; an empty item is skipped. */
+static int next_name(const char * list, size_t len, size_t * at,
+    const char ** name, size_t * name_len) {
+  while (*at < len) {
+    size_t start;
+    size_t end;
+    while (*at < len &&
+        (list[*at] == ' ' || list[*at] == '\t' || list[*at] == ',')) {
+      *at += 1;
+    }
+    start = *at;
+    while (*at < len && list[*at] != ',') {
+      *at += 1;
+    }
+    end = *at;
+    while (end > start && (list[end - 1] == ' ' || list[end - 1] == '\t')) {
+      end -= 1;
+    }
+    if (end > start) {
+      *name = list + start;
+      *name_len = end - start;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* A numeric address written as a Host header writes it, without brackets. */
+static int parse_address(const char * text, size_t n, GCU_Socket_Address * out) {
+  char buf[128];
+  if (n == 0 || n >= sizeof buf || memchr(text, '\0', n) != NULL) {
+    return 0;
+  }
+  memcpy(buf, text, n);
+  buf[n] = '\0';
+  return gcu_socket_address_parse(out, buf, 0) == GCU_SOCKET_OK;
+}
+
+/* Every configured name is a host name or a bare IPv6 address. A port, a
+ * scheme or a path would never match a request, so it is refused here. */
+static int site_hosts_valid(const char * list, size_t list_len) {
+  size_t at = 0;
+  const char * name = NULL;
+  size_t n = 0;
+  while (next_name(list, list_len, &at, &name, &n)) {
+    size_t i;
+    GCU_Socket_Address addr;
+    if (n > 253) {
+      return 0;
+    }
+    if (memchr(name, ':', n) != NULL) {
+      if (!parse_address(name, n, &addr) || addr.family != GCU_SOCKET_IPV6) {
+        return 0;
+      }
+      continue;
+    }
+    for (i = 0; i < n; i++) {
+      char c = name[i];
+      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+/* Whether a host that names no tenant is one the default tenant answers to: a
+ * configured name, the address the listener is bound to in any spelling of it,
+ * or `localhost` when that address is a loopback one. None of the three is a
+ * name an outside party can point at this server. */
+static int default_site_host(const GDEFWEB_Server * server, const char * host,
+    size_t n) {
+  size_t at = 0;
+  const char * name = NULL;
+  size_t name_len = 0;
+  GCU_Socket_Address addr;
+  if (server->listener == NULL || host == NULL) {
+    return 0;
+  }
+  while (next_name(server->site_hosts, server->site_hosts_len, &at, &name,
+      &name_len)) {
+    if (n == name_len && ascii_eq(host, name, n)) {
+      return 1;
+    }
+  }
+  if (parse_address(host, n, &addr)) {
+    size_t bytes = addr.family == GCU_SOCKET_IPV4 ? 4 : 16;
+    return addr.family == server->local.family &&
+        memcmp(addr.bytes, server->local.bytes, bytes) == 0;
+  }
+  return address_is_loopback(&server->local) && n == strlen("localhost") &&
+      ascii_eq(host, "localhost", n);
 }
 
 static int origin_ok(const char * origin, const char * host) {
@@ -1462,7 +1554,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     goto out;
   }
   if (rc != GDEFCORE_OK) {
-    if (listen_host(server, key, key_len) &&
+    if (default_site_host(server, key, key_len) &&
         gdefcore_inst_default(server->inst, id) == GDEFCORE_OK) {
       status = NULL;
       status_n = strlen(kActive);
