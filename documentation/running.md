@@ -1,0 +1,137 @@
+# Running a server
+
+This page covers the `defiant` program, the session cookie and signing out. The
+pages an administrator uses are in [The admin pages](admin.md).
+
+## Settings
+
+The `defiant` program takes no arguments. It reads these environment variables:
+
+| Variable | What it does | When it is not set |
+| --- | --- | --- |
+| `DEFIANT_LISTEN` | The address and port to listen on, such as `127.0.0.1:8080` | Nothing is bound and the program stops |
+| `DEFIANT_DATA` | The directory for the SQLite files; it is created if its parent exists | Everything is kept in memory and lost when the program stops |
+| `DEFIANT_SECRET_FILE` | A file of exactly 32 random bytes, the key that protects every other key | See below |
+| `DEFIANT_SECRET` | The same key as 64 hex characters; it wins over the file | See below |
+| `DEFIANT_ADMIN_USER`, `DEFIANT_ADMIN_PASSWORD` | The first administrator, used only while the site has no account | A site with no account does not start |
+| `DEFIANT_COOKIE_SAMESITE` | `strict` or `lax` | `strict` |
+| `DEFIANT_COOKIE_TRANSPORT` | `secure` or `plain-loopback` | `secure` |
+| `DEFIANT_TRUSTED_PROXIES` | The proxies whose forwarded headers are believed | None are |
+| `DEFIANT_CONFIG` | A TOML file with settings in it | No file is read |
+
+The TOML file can hold `LISTEN`, `TRUSTED_PROXIES`, `SECRET` and `SECRET_FILE`:
+the names above without `DEFIANT_`. The environment wins over the file. The
+other settings are read only from the environment.
+
+With `DEFIANT_DATA` set, a secret is required, and it has to be the same one
+each time. **Data written with one secret cannot be opened with another**, so
+keep a copy of it apart from the data. In memory, the program makes up a random
+secret.
+
+The data directory holds three directories: `registry` (the installation),
+`site` (the content) and `keys` (the encryption keys).
+
+`SIGINT` and `SIGTERM` stop the program after the request it is serving, or
+after five seconds if that request is still running.
+
+Where the platform has `SIGUSR1`, the program answers it with one line on
+standard error, `defiant: stats compiled=N rendered=M`: the template bodies it
+has compiled and the ones it has run since it started. A stored template is read
+and compiled each time a page is drawn, so an edit shows on the very next
+request and nothing is built ahead; the two counts move together, and a program
+that compiled ahead of its requests would show the first ahead of the second.
+
+## Which site answers
+
+A request is matched to a site by its host name. The first site answers only to
+the address in `DEFIANT_LISTEN` as it was bound: a server listening on
+`127.0.0.1` answers `http://127.0.0.1:8080/` and gives a 404 for
+`http://localhost:8080/`. A site made with `gdefcore_inst_tenant_create()`
+answers to the name it was given. The `defiant` program has no command that
+makes one.
+
+`/alive` and `/ready` are answered before a site is chosen. `/alive` is 200
+while the server is listening, and `/ready` is 200 once an installation is
+attached.
+
+## The session cookie
+
+Signing in sets one cookie and nothing else holds a session. A server made with
+no options sets exactly
+
+    __Host-session=<token>; Secure; HttpOnly; SameSite=Strict; Path=/
+
+`Secure` keeps it to HTTPS, `HttpOnly` keeps it from scripts, and the `__Host-`
+prefix with `Path=/` and no `Domain` makes a browser accept it only from this
+host and refuse one set for it by a sibling host of the domain. The server reads
+only the cookie of that name. Signing out (below) clears it with the attributes
+it was set with.
+
+`gdefweb_server_create()` takes the cookie policy as `GDEFWEB_Server_Options` in
+[`server.h`](../include/ghoti.io/defiant-web/server.h) (start from
+`gdefweb_server_options_default()`; NULL is the same thing). Each relaxation is
+a named option, and each is limited to where it is needed:
+
+| Option | Value | Cookie | When it is for |
+|---|---|---|---|
+| `same_site` | `GDEFWEB_COOKIE_SAME_SITE_STRICT` (default) | `SameSite=Strict` | Everything that can be Strict |
+| `same_site` | `GDEFWEB_COOKIE_SAME_SITE_LAX` | `SameSite=Lax` | A deployment whose people arrive by links from other sites (see below) |
+| `transport` | `GDEFWEB_COOKIE_TRANSPORT_SECURE` (default) | `__Host-session`, `Secure` | Every deployment, including one behind a proxy that ends TLS |
+| `transport` | `GDEFWEB_COOKIE_TRANSPORT_PLAIN_LOOPBACK` | `session`, no `Secure` | Development over plain HTTP on the same machine |
+
+A browser ignores a `__Host-` cookie that is not `Secure`, so the plain-HTTP
+mode cannot keep the prefix and sets `session`. Because that cookie is readable
+by anyone who can see the connection, creation fails with `GDEFWEB_ERR_INSECURE`
+unless `DEFIANT_LISTEN` is a loopback address (127.0.0.0/8 or `[::1]`); a server
+with no listener is refused too, since nothing says where it would be reached
+from. A server behind a TLS-terminating proxy listens on loopback and keeps the
+secure policy: the browser's connection is HTTPS, which is what `Secure` is
+about.
+
+### Why Strict, and what to do about it
+
+With `SameSite=Strict` a browser does not send the cookie on a request that
+started on another site. A person who follows a link to a page of this site from
+an email, a chat or another web page arrives signed out on that first request,
+and signed in on the next, because the next starts from this site. If that is
+wrong for a deployment (the front page of a signed-in people's site, say),
+choose Lax: the cookie is then sent on a top-level navigation by GET from
+anywhere. Nothing that changes anything depends on SameSite either way: every
+state-changing request is checked for its Origin and for the signed form token
+the session's own page carried.
+
+The `defiant` program reads `DEFIANT_COOKIE_SAMESITE` (`strict` or `lax`) and
+`DEFIANT_COOKIE_TRANSPORT` (`secure` or `plain-loopback`); anything else, or
+`plain-loopback` on a listener that is not loopback, is refused at start before
+anything is created.
+
+## Signing out
+
+Every signed-in admin page carries a "Sign out" form that posts to `/logout`
+with a signed token bound to that session, made for that purpose. `/logout`
+checks the Origin first: a request from another origin, or with none, is
+answered 403 and sets nothing, whatever its cookie is.
+
+- *A live session.* The token is required. A request without one, with a damaged
+  one, or with one signed for a different sign-in or another form, is answered
+  403 and the session is left as it was. With the token, the session is **ended
+  on the server**, not only forgotten by the browser: the server asks the core to
+  revoke this one session (`gdefcore_account_session_revoke`), so the token stops
+  working at once for every later request, wherever it was copied, on the public
+  pages as on the admin ones. Only this session ends. The person's other
+  sign-ins (another browser, another device) and everyone else's are not touched;
+  signing out of all of them is a separate act (`gdefcore_account_logout_everywhere`),
+  which sign-out does not do. The answer is 303 to `/login` with the cookie
+  cleared, carrying exactly the attributes it was set with.
+- *A cookie that names no live session* (absent, damaged, expired, or already
+  revoked or ended). There is nothing to forge and nothing to end, so no token is
+  asked for and the server changes nothing; the answer is still 303 to `/login`
+  with the clearing cookie, so a dead cookie is not left in the browser. A second
+  sign-out of a session already signed out is this case.
+- *When the session cannot be ended.* If the core cannot record the revocation, or
+  the store cannot say whether the session is live, the answer is 500 with a
+  small fixed HTML page whose first line says "You are still signed in", and the
+  cookie is **not** cleared: nothing is reported as signed out that is not. The
+  page asks nothing of the store (it is what failed), carries no form (a retry
+  needs a fresh signed token), and links back to `/admin`. Trying again is safe.
+  Every response carries `Cache-Control: no-store`.
