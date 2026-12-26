@@ -46,6 +46,8 @@
 #include <ghoti.io/http/writer.h>
 
 #include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include <time.h>
 
@@ -113,6 +115,63 @@ static void wipe(void * p, size_t n) {
   for (i = 0; i < n; i++) {
     b[i] = 0;
   }
+}
+
+/* The allocator a request's parser is given: the server's, behind one that
+ * wipes each block before it gives it back. The parser holds the request's
+ * head, Cookie and all, and ghttp leaves the wiping to its allocator. ctx is the
+ * server's allocator; each block carries its size ahead of it. */
+typedef union {
+  size_t size;
+  max_align_t align;
+} WipedHeader;
+
+static void * wiped_malloc(void * ctx, size_t n) {
+  const GDEFWEB_Allocator * under = (const GDEFWEB_Allocator *)ctx;
+  WipedHeader * h;
+  if (n > SIZE_MAX - sizeof *h) {
+    return NULL;
+  }
+  h = (WipedHeader *)under->malloc_fn(under->ctx, sizeof *h + n);
+  if (h == NULL) {
+    return NULL;
+  }
+  h->size = n;
+  return h + 1;
+}
+
+static void * wiped_calloc(void * ctx, size_t count, size_t size) {
+  void * p;
+  if (size != 0 && count > SIZE_MAX / size) {
+    return NULL;
+  }
+  p = wiped_malloc(ctx, count * size);
+  if (p != NULL) {
+    memset(p, 0, count * size);
+  }
+  return p;
+}
+
+static void wiped_free(void * ctx, void * p) {
+  const GDEFWEB_Allocator * under = (const GDEFWEB_Allocator *)ctx;
+  WipedHeader * h;
+  if (p == NULL) {
+    return;
+  }
+  h = (WipedHeader *)p - 1;
+  wipe(p, h->size);
+  under->free_fn(under->ctx, h);
+}
+
+/* Never the server's realloc, which may move a block and leave the old one. */
+static void * wiped_realloc(void * ctx, void * p, size_t n) {
+  void * next = wiped_malloc(ctx, n);
+  if (next != NULL && p != NULL) {
+    size_t old = ((const WipedHeader *)p - 1)->size;
+    memcpy(next, p, old < n ? old : n);
+    wiped_free(ctx, p);
+  }
+  return next;
 }
 
 static void * mem_alloc(const GDEFWEB_Allocator * alloc, size_t n) {
@@ -1203,6 +1262,7 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
   size_t body_cap = kBodyCap;
   int cap_decided = 0;
   char buf[4096];
+  GHTTP_Allocator parser_alloc;
   char * body = NULL;
   size_t body_len = 0;
   int saw_end = 0;
@@ -1219,7 +1279,13 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
   /* The parser may carry the largest file a policy can allow; what a route may
    * hold is held below, before the bytes are. */
   limits.max_body_bytes = (uint64_t)GDEFCORE_UPLOAD_HARD_MAX + (uint64_t)kUploadRoom;
-  if (ghttp_parser_create(GHTTP_PARSE_REQUEST, &limits, NULL, &parser) != GHTTP_OK) {
+  parser_alloc.ctx = (void *)server->alloc;
+  parser_alloc.malloc_fn = wiped_malloc;
+  parser_alloc.calloc_fn = wiped_calloc;
+  parser_alloc.realloc_fn = wiped_realloc;
+  parser_alloc.free_fn = wiped_free;
+  if (ghttp_parser_create(GHTTP_PARSE_REQUEST, &limits, &parser_alloc, &parser) !=
+      GHTTP_OK) {
     return -1;
   }
   while (!saw_end) {
@@ -1275,10 +1341,15 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
         if (body_len + len > body_cap) {
           goto done;
         }
-        next = (char *)server->alloc->realloc_fn(server->alloc->ctx, body,
-            body_len + len + 1);
+        /* Not realloc: the block it leaves behind would hold the body. */
+        next = (char *)mem_alloc(server->alloc, body_len + len + 1);
         if (next == NULL) {
           goto done;
+        }
+        if (body != NULL) {
+          memcpy(next, body, body_len);
+          wipe(body, body_len);
+          mem_free(server->alloc, body);
         }
         body = next;
         memcpy(body + body_len, data, len);
@@ -1334,6 +1405,8 @@ done:
   }
   mem_free(server->alloc, body);
   ghttp_parser_destroy(parser);
+  /* The octets as they came off the socket. */
+  wipe(buf, sizeof buf);
   if (rc != 0) {
     in_free(server->alloc, in);
   }

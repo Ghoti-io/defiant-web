@@ -37,6 +37,87 @@
 #include <thread>
 
 
+/* An allocator that looks in every block it is given back for a secret. A
+ * realloc counts as giving the old block back, since it may move it. */
+namespace watched {
+
+constexpr size_t HEADER = 16;
+struct Watch {
+  std::string secret;
+  size_t found = 0;
+};
+size_t SizeOf(void * p) {
+  size_t n;
+  memcpy(&n, static_cast<char *>(p) - HEADER, sizeof n);
+  return n;
+}
+void * Take(void *, size_t n) {
+  char * raw = static_cast<char *>(calloc(1, HEADER + n));
+  if (raw == NULL) {
+    return NULL;
+  }
+  memcpy(raw, &n, sizeof n);
+  return raw + HEADER;
+}
+void Give(void * ctx, void * p) {
+  if (p == NULL) {
+    return;
+  }
+  Watch * watch = static_cast<Watch *>(ctx);
+  if (std::string(static_cast<char *>(p), SizeOf(p)).find(watch->secret) !=
+      std::string::npos) {
+    watch->found++;
+  }
+  free(static_cast<char *>(p) - HEADER);
+}
+void * Zeroed(void * ctx, size_t count, size_t size) {
+  return Take(ctx, count * size);
+}
+void * Move(void * ctx, void * p, size_t n) {
+  void * q = Take(ctx, n);
+  if (q != NULL && p != NULL) {
+    memcpy(q, p, SizeOf(p) < n ? SizeOf(p) : n);
+    Give(ctx, p);
+  }
+  return q;
+}
+
+} // namespace watched
+
+/* A request's Cookie and content are in no block the server gives back. */
+TEST_F(Edge, NothingOfARequestIsLeftInAFreedBlock) {
+  GDEFCORE_Inst_Config * config = NULL;
+  watched::Watch watch;
+  watch.secret = "not-to-be-found-d9f2c1a7";
+  GDEFWEB_Allocator alloc = {};
+  alloc.ctx = &watch;
+  alloc.malloc_fn = watched::Take;
+  alloc.calloc_fn = watched::Zeroed;
+  alloc.realloc_fn = watched::Move;
+  alloc.free_fn = watched::Give;
+  SetEnv("DEFIANT_LISTEN", "127.0.0.1:0");
+  UnsetEnv("DEFIANT_TRUSTED_PROXIES");
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_load(NULL, &config));
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_server_create(config, NULL, &alloc, &server_));
+  gdefcore_inst_config_destroy(config);
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_server_set_inst(server_, inst_, root_, sizeof root_));
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_server_listen(server_));
+
+  std::string cookie = "Cookie: __Host-session=" + watch.secret + "\r\n";
+  /* Long enough to arrive in several pieces, so that the content grows. */
+  std::string content = "password=";
+  while (content.size() < 20000) {
+    content += watch.secret;
+  }
+  Reply reply = Ask(Req("POST", "/login", "missing.example", cookie.c_str(),
+                        content.c_str()),
+      5000);
+  EXPECT_EQ(404, reply.status);
+  gdefweb_server_destroy(server_); // before the allocator goes
+  server_ = NULL;
+  EXPECT_EQ(0u, watch.found);
+}
+
 TEST_F(Edge, EmptyListenBindsNothing) {
   GDEFCORE_Inst_Config * config = NULL;
   SetEnv("DEFIANT_LISTEN", "");
