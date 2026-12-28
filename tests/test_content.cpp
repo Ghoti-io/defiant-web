@@ -673,6 +673,80 @@ TEST_F(ContentFields, AReferenceOffersAndAcceptsOnlyItsTargetTypes) {
   EXPECT_EQ(303, ok.status) << ok.body;
 }
 
+TEST_F(ContentFields, EveryTypeOfALongListIsOffered) {
+  Open();
+  static const char * const types[5] = {"site.ra", "site.rb", "site.rc",
+      "site.rd", "site.re"};
+  static const size_t lens[5] = {7, 7, 7, 7, 7};
+  std::string last;
+  GDEFCORE_Catalog * catalog = Catalog();
+  for (size_t t = 0; t < 5; t++) {
+    GDEFCORE_Field title = Field("title", 1, 0, 0);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, types[t], lens[t],
+        GDEFCORE_TYPE_CONTENT, &title, 1));
+    Allow(catalog, types[t], "read", {"admin"});
+    /* The first four fill the list by themselves, were each given 40. */
+    for (int i = 0; i < (t < 4 ? 40 : 1); i++) {
+      char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+      GDEFCORE_Changeset * cs = NULL;
+      const char * text = "x";
+      const size_t len = 1;
+      GDEFCORE_Value v;
+      memset(&v, 0, sizeof v);
+      v.size = sizeof v;
+      v.field = "title";
+      v.field_len = 5;
+      v.texts = &text;
+      v.text_lens = &len;
+      v.count = 1;
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_entity_create(catalog, types[t], lens[t], id, NULL));
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, id,
+          GDEFCORE_PUBLIC_ID_LEN, "en", 2, &v, 1));
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+      gdefcore_changeset_destroy(cs);
+      last = id;
+    }
+  }
+  GDEFCORE_Field ref = Field("any", 0, 0, 0);
+  ref.type = GDEFSTOR_FIELD_REFERENCE;
+  ref.targets = types;
+  ref.target_lens = lens;
+  ref.target_count = 5;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.holder", 11,
+      GDEFCORE_TYPE_CONTENT, &ref, 1));
+  for (const char * action : {"create", "read", "update"}) {
+    Allow(catalog, "site.holder", action, {"admin"});
+  }
+  gdefcore_catalog_destroy(catalog);
+
+  Reply form = Get(StartNew(ada_, "site.holder").c_str(), ada_);
+  const std::string fifth = "value=\"" + last + "\" label=\"site.re: x\"";
+  EXPECT_TRUE(Has(form.body, fifth.c_str())) << form.body;
+  EXPECT_EQ(30u, CountOf(form.body, "label=\"site.ra: "));
+  EXPECT_EQ(30u + 30u + 30u + 30u + 1u, CountOf(form.body, " label=\"site.r"));
+}
+
+/* A subject reference names no targets: it offers any content, and takes an id
+ * typed in. */
+TEST_F(ContentFields, ASubjectReferenceOffersAnyContentAndSaves) {
+  OpenTyped();
+  const std::string recipe = Make(ada_, "Soup");
+  const std::string rid = recipe.substr(recipe.rfind('/') + 1);
+  std::string path;
+  Reply form = Get(StartNew(ada_, kPrivate).c_str(), ada_);
+  EXPECT_TRUE(Has(form.body, "name=\"owner\" type=\"text\" list=\"content-refs\""))
+      << form.body;
+  EXPECT_TRUE(Has(form.body, "<datalist id=\"content-refs\">"));
+  const std::string offered = "value=\"" + rid + "\" label=\"site.recipe: Soup\"";
+  EXPECT_TRUE(Has(form.body, offered.c_str()));
+  Reply saved = SaveNew(kPrivate, "&title=Day+one&owner=" + rid, &path);
+  EXPECT_EQ(303, saved.status) << saved.body;
+  EXPECT_EQ(rid, ValueOf(Get(path.c_str(), ada_).body, "owner"));
+}
+
 TEST_F(ContentFields, AValueOfTheWrongKindIsToldBesideItsFieldAndWhatWasTypedComesBack) {
   OpenTyped();
   std::string path;

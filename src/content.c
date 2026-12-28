@@ -889,13 +889,14 @@ static void ref_label(char * out, size_t cap, const char * type, const char * na
   out[tn + 2 + nn] = '\0';
 }
 
-/* Add the entities of one type the person may see. */
-static void refs_add(struct Ctx * c, const char * type, struct Refs * r) {
+/* Add at most @p most of the entities of one type the person may see. */
+static void refs_add(struct Ctx * c, const char * type, struct Refs * r, size_t most) {
   GDEFCORE_Access_List query;
   char ** ids = NULL;
   size_t nids = 0;
   uint64_t total = 0;
   size_t i;
+  size_t end = most < REFS_MAX - r->n ? r->n + most : REFS_MAX;
   memset(&query, 0, sizeof query);
   query.size = sizeof query;
   query.type_name = type;
@@ -905,7 +906,7 @@ static void refs_add(struct Ctx * c, const char * type, struct Refs * r) {
       GDEFCORE_OK) {
     return;
   }
-  for (i = 0; i < nids && r->n < REFS_MAX; i++) {
+  for (i = 0; i < nids && r->n < end; i++) {
     char text[CONTENT_CELL_MAX + 1];
     if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
       continue;
@@ -929,8 +930,10 @@ static void refs_load(struct Ctx * c, const struct TargetList * list, struct Ref
   size_t t;
   r->n = 0;
   if (list != NULL) {
-    for (t = 0; t < list->n && r->n < REFS_MAX; t++) {
-      refs_add(c, list->type[t], r);
+    /* Each type has its share of the room, and what one leaves goes to the
+     * types after it: no type of the list is left out. */
+    for (t = 0; t < list->n; t++) {
+      refs_add(c, list->type[t], r, (REFS_MAX - r->n) / (list->n - t));
     }
     return;
   }
@@ -945,7 +948,7 @@ static void refs_load(struct Ctx * c, const struct TargetList * list, struct Ref
     }
     memcpy(type, names[t], lens[t]);
     type[lens[t]] = '\0';
-    refs_add(c, type, r);
+    refs_add(c, type, r, REFS_MAX);
   }
   gdefcore_values_free(c->catalog, names, lens, count);
 }
