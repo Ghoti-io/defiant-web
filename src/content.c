@@ -414,7 +414,7 @@ static int cell(struct Ctx * c, struct Page * page, const char * id, const char 
   size_t n;
   int rc = 0;
   if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2,
-          field, strlen(field), &texts, &lens, &count, &locked) != GDEFCORE_OK) {
+          field, strlen(field), &texts, &lens, &count, &locked, NULL) != GDEFCORE_OK) {
     return 0;
   }
   if (count > 0 && texts[0] != NULL) {
@@ -734,7 +734,7 @@ static void label_of(struct Ctx * c, const char * type, const char * id, char * 
     size_t count = 0;
     int locked = 0;
     if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2,
-            names[k], strlen(names[k]), &texts, &lens, &count, &locked) == GDEFCORE_OK) {
+            names[k], strlen(names[k]), &texts, &lens, &count, &locked, NULL) == GDEFCORE_OK) {
       if (count > 0 && texts[0] != NULL && lens[0] > 0) {
         size_t n = lens[0] < cap - 1 ? lens[0] : cap - 1;
         while (n > 0 && n < lens[0] && ((unsigned char)texts[0][n] & 0xC0) == 0x80) {
@@ -1858,7 +1858,7 @@ static int held(struct Ctx * c, const char * id, const char * field) {
   int locked = 0;
   int yes = 0;
   if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, field,
-          strlen(field), &texts, &lens, &count, &locked) == GDEFCORE_OK) {
+          strlen(field), &texts, &lens, &count, &locked, NULL) == GDEFCORE_OK) {
     yes = count > 0;
     gdefcore_values_free(c->catalog, texts, lens, count);
   }
