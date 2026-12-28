@@ -1341,6 +1341,7 @@ TEST_F(Edge, AdminWritesAPostInTheSitesDefaultLanguage) {
   GDEFCORE_Catalog * catalog = NULL;
   ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
   Languages(catalog, "fr en");
+  AdminReadsPosts(id);
   std::string cookie = CookieLine(Login("ada", "secret"));
   Reply form = Get("/admin/post", cookie);
   std::string token = InputValue(form.body, "token", 0);
@@ -1441,6 +1442,7 @@ TEST_F(Edge, AdminUndo) {
   Site(id);
   AddUser(id, "bob", "hunter2");
   std::string admin = AdminPrincipal(id);
+  AdminReadsPosts(id);
   std::string cookie = CookieLine(Login("ada", "secret"));
   char other[GDEFCORE_PUBLIC_ID_LEN + 1];
   ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(other));
@@ -1561,6 +1563,7 @@ TEST_F(Edge, AdminNamesAnUnpublishedPost) {
   char draft[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Catalog * catalog = NULL;
   Site(id);
+  AdminReadsPosts(id);
   std::string cookie = CookieLine(Login("ada", "secret"));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
   {

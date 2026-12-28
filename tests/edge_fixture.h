@@ -625,6 +625,17 @@ class Edge : public ::testing::Test {
     gdefcore_catalog_destroy(catalog);
   }
 
+  /* The kit lets a visitor who is not signed in read posts, and no one else. A
+   * page that names a post to the administrator asks for this grant too. */
+  void AdminReadsPosts(const char * id) {
+    GDEFCORE_Catalog * catalog = NULL;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant(catalog, "admin", 5, "Read posts", 10, "core.role", 9));
+    gdefcore_catalog_destroy(catalog);
+  }
+
   /* Declare the site's languages, the default first. */
   static void Languages(GDEFCORE_Catalog * catalog, const char * list) {
     GDEFCORE_Changeset * cs = NULL;

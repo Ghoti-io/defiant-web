@@ -162,7 +162,7 @@ class Close : public Edge {
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_type_define(catalog, kTrip, strlen(kTrip), GDEFCORE_TYPE_CONTENT, trip, 5));
     for (const char * type : {kPlace, kTrip}) {
-      for (const char * action : {"create", "read", "update", "delete"}) {
+      for (const char * action : {"create", "read", "update", "delete", "publish"}) {
         Allow(catalog, type, action);
       }
     }
@@ -223,7 +223,7 @@ class Close : public Edge {
   std::string Make(const char * type, const std::string & rest) {
     const std::string path = StartNew(type);
     Reply form = Get(path.c_str(), ada_);
-    Reply saved = Post(path, TokenOf(form.body, "save"), "&do=save" + rest);
+    Reply saved = Post(path, TokenOf(form.body, "save"), "&do=publish" + rest);
     EXPECT_EQ(303, saved.status) << saved.body;
     return path;
   }
@@ -336,7 +336,7 @@ TEST_F(Close, ADeveloperDeclaresTwoTypesAndAnEditorRunsThemFromTheBrowser) {
     const std::string cover = Offered(form.body, "cover.png");
     ASSERT_EQ(GDEFCORE_PUBLIC_ID_LEN, cover.size()) << form.body;
     Reply saved = Post(form_path, TokenOf(form.body, "save"),
-        "&do=save&title=Fjord+week&place=" + place_id + "&tags=cold&tags=blue" +
+        "&do=publish&title=Fjord+week&place=" + place_id + "&tags=cold&tags=blue" +
             "&stops-0--i=0&stops-0-name=Ferry&stops-0-note=early" +
             "&stops-1--i=0&stops-1-name=Hut&photo=" + cover);
     ASSERT_EQ(303, saved.status) << saved.body;

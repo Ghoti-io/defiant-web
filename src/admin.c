@@ -1425,21 +1425,26 @@ int field_copy(GDEFCORE_Catalog * catalog, const char * id, const char * field,
   return 0;
 }
 
-/* field_copy() of content the site's people wrote: read in the record's own
- * source language. */
-static int source_copy(GDEFCORE_Catalog * catalog, const char * id, const char * field,
-    char * out, size_t cap) {
+/* field_copy() of content the site's people wrote, as the request's principal
+ * may read the record, published or not: read in the record's own source
+ * language, and nothing of one they may not see. */
+static int seen_copy(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    const char * type, const char * id, const char * field, char * out, size_t cap) {
   char * source = NULL;
   size_t source_n = 0;
   char ** texts = NULL;
   size_t * lens = NULL;
   size_t count = 0;
+  int sees = 0;
   int rc = -1;
-  if (gdefcore_entity_source_language(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
+  if (gdefcore_access_sees_saved(catalog, request, type, strlen(type), id, &sees) ==
+          GDEFCORE_OK &&
+      sees &&
+      gdefcore_entity_source_language(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
           GDEFCORE_PUBLIC_ID_LEN, &source, &source_n) == GDEFCORE_OK &&
       source != NULL &&
-      gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, id, GDEFCORE_PUBLIC_ID_LEN,
-          source, source_n, field, strlen(field), &texts, &lens, &count) == GDEFCORE_OK) {
+      gdefcore_access_read_saved(catalog, request, id, GDEFCORE_PUBLIC_ID_LEN, source,
+          source_n, field, strlen(field), &texts, &lens, &count, NULL, NULL) == GDEFCORE_OK) {
     if (count > 0 && texts[0] != NULL && lens[0] + 1 <= cap) {
       memcpy(out, texts[0], lens[0]);
       out[lens[0]] = '\0';
@@ -2461,7 +2466,7 @@ static int undo_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog
     if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
       continue;
     }
-    if (source_copy(catalog, ids[i], "title", title, sizeof title) != 0) {
+    if (seen_copy(catalog, request, "site.post", ids[i], "title", title, sizeof title) != 0) {
       memcpy(label, "Post", 5);
     } else {
       snprintf(label, sizeof label, "Post %s", title);

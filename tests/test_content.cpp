@@ -53,6 +53,14 @@ const char kContent[] = "site.recipe";
 const char kConfig[] = "site.banner";
 const char kHostile[] = "<script>alert(1)</script>\"><img src=x onerror=1>";
 
+size_t CountOf(const std::string & page, const std::string & needle) {
+  size_t n = 0;
+  for (size_t at = page.find(needle); at != std::string::npos; at = page.find(needle, at + 1)) {
+    n++;
+  }
+  return n;
+}
+
 class ContentAdmin : public Edge {
  protected:
   char id_[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -120,6 +128,8 @@ class ContentAdmin : public Edge {
         Allow(catalog, type, action, {"admin"});
       }
     }
+    /* Content is published by its own button; configuration has no such one. */
+    Allow(catalog, kContent, "publish", {"admin"});
     gdefcore_catalog_destroy(catalog);
     ada_ = CookieLine(Login("ada", "secret"));
   }
@@ -181,14 +191,15 @@ class ContentAdmin : public Edge {
     return HeaderValue(made, "Location");
   }
 
-  /* Make one entity of the content type by the forms; the path of its page. */
+  /* Make one published entity of the content type by the forms; the path of its
+   * page. */
   std::string Make(const std::string & cookie, const std::string & title,
       const std::string & notes = std::string()) {
     const std::string path = StartNew(cookie);
     Reply form = Get(path.c_str(), cookie);
     EXPECT_EQ(200, form.status) << path;
     Reply saved = Post(path, cookie, TokenOf(form.body, "save"),
-        "&do=save&title=" + Enc(title) + "&notes=" + Enc(notes));
+        "&do=publish&title=" + Enc(title) + "&notes=" + Enc(notes));
     EXPECT_EQ(303, saved.status) << saved.body;
     return path;
   }
@@ -253,7 +264,7 @@ TEST_F(ContentAdmin, ARequiredFieldAndALimitRefuseTheFormAndGiveWhatWasTypedBack
   Open();
   const std::string path = StartNew(ada_);
   Reply form = Get(path.c_str(), ada_);
-  Reply empty = Post(path, ada_, TokenOf(form.body, "save"), "&do=save&title=&notes=a");
+  Reply empty = Post(path, ada_, TokenOf(form.body, "save"), "&do=publish&title=&notes=a");
   EXPECT_EQ(200, empty.status);
   EXPECT_TRUE(Has(empty.body, "does not fit the field"));
   EXPECT_TRUE(Has(empty.body, "name=\"notes\" value=\"a\"")) << "what was typed comes back";
@@ -535,14 +546,6 @@ std::string ValueOf(const std::string & page, const std::string & name) {
   return page.substr(v, page.find('"', v) - v);
 }
 
-size_t CountOf(const std::string & page, const std::string & needle) {
-  size_t n = 0;
-  for (size_t at = page.find(needle); at != std::string::npos; at = page.find(needle, at + 1)) {
-    n++;
-  }
-  return n;
-}
-
 class ContentFields : public ContentAdmin {
  protected:
   static GDEFCORE_Field Typed(const char * name, int type, int required = 0, int many = 0) {
@@ -591,14 +594,14 @@ class ContentFields : public ContentAdmin {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, kPrivate, strlen(kPrivate),
                                GDEFCORE_TYPE_CONTENT, diary, 4));
     for (const char * type : {kInvoice, kOrder, kPrivate}) {
-      for (const char * action : {"create", "read", "update", "delete"}) {
+      for (const char * action : {"create", "read", "update", "delete", "publish"}) {
         Allow(catalog, type, action, {"admin"});
       }
     }
     gdefcore_catalog_destroy(catalog);
   }
 
-  /* A form saved from a fresh entity: the path of its page and the reply. */
+  /* A form of a fresh entity, published: the path of its page and the reply. */
   Reply SaveNew(const char * type, const std::string & rest, std::string * path_out = NULL) {
     const std::string path = StartNew(ada_, type);
     Reply form = Get(path.c_str(), ada_);
@@ -606,7 +609,7 @@ class ContentFields : public ContentAdmin {
     if (path_out != NULL) {
       *path_out = path;
     }
-    return Post(path, ada_, TokenOf(form.body, "save"), "&do=save" + rest);
+    return Post(path, ada_, TokenOf(form.body, "save"), "&do=publish" + rest);
   }
 };
 
@@ -649,8 +652,15 @@ TEST_F(ContentFields, AReferenceOffersAndAcceptsOnlyItsTargetTypes) {
   card[3].target_count = 1;
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_type_define(catalog, "site.card", 9, GDEFCORE_TYPE_CONTENT, card, 5));
+  /* A role holds a bounded number of grants, and the administrator's is full
+   * with the typed records'. */
+  char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_admin_principal(catalog, principal));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_role_create(catalog, "cards", 5, NULL));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_principal_add_role(catalog, principal, strlen(principal), "cards", 5));
   for (const char * action : {"create", "read", "update", "delete"}) {
-    Allow(catalog, "site.card", action, {"admin"});
+    Allow(catalog, "site.card", action, {"cards"});
   }
   gdefcore_catalog_destroy(catalog);
 
@@ -891,7 +901,7 @@ TEST_F(ContentFields, AGroupIsItemsThatKeepTheirIdentityAndCanBeAddedAndTakenAwa
   /* Two items, tags, a tax and a single group. */
   Reply form = Get(path.c_str(), ada_);
   Reply saved = Post(path, ada_, TokenOf(form.body, "save"),
-      "&do=save&number=1&memo=hi"
+      "&do=publish&number=1&memo=hi"
       "&lines-0--i=0&lines-0-item=Pipe&lines-0-qty=2&lines-0-tags=a&lines-0-tags=b"
       "&lines-0-taxes-0--i=0&lines-0-taxes-0-rate=7.5&lines-0-taxes-0-note=VAT"
       "&lines-1--i=0&lines-1-item=Tap&lines-1-qty=1"
@@ -1040,7 +1050,7 @@ class ContentLanguages : public ContentAdmin {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.howto", 10,
         GDEFCORE_TYPE_CONTENT, steps, 2));
     for (const char * type : {"site.story", "site.howto"}) {
-      for (const char * action : {"create", "read", "update", "delete"}) {
+      for (const char * action : {"create", "read", "update", "delete", "publish"}) {
         Allow(catalog, type, action, {"admin"});
       }
     }
@@ -1234,6 +1244,177 @@ TEST_F(ContentLanguages, AFieldThePersonMayNotReadIsNotClearedByAnEmptyInput) {
   EXPECT_EQ("Broth", Own(catalog, made, "en", "title"));
   EXPECT_EQ("secret", Own(catalog, made, "en", "note"));
   gdefcore_catalog_destroy(catalog);
+}
+
+/* ---- content that is not published ------------------------------------------ */
+
+TEST_F(ContentAdmin, ANewPostIsSavedWithoutItsRequiredFieldAndPublishedByItsButton) {
+  Open();
+  const std::string first = Make(ada_, "Anise");
+  const std::string path = StartNew(ada_);
+  Reply form = Get(path.c_str(), ada_);
+  EXPECT_TRUE(Has(form.body, "value=\"save\" formnovalidate>Save</button>")) << form.body;
+  EXPECT_TRUE(Has(form.body, "value=\"more\" formnovalidate>Add rows</button>"));
+  EXPECT_TRUE(Has(form.body, "value=\"publish\">Publish</button>"))
+      << "publishing checks the required fields in the browser too";
+  /* Rows are added to an unfinished form without its required field. */
+  Reply more = Post(path, ada_, TokenOf(form.body, "save"), "&do=more&title=&notes=a");
+  EXPECT_EQ(200, more.status);
+  EXPECT_FALSE(Has(more.body, "is required"));
+  Reply saved = Post(path, ada_, TokenOf(more.body, "save"), "&do=save&title=&notes=a");
+  EXPECT_EQ(303, saved.status) << saved.body;
+  const std::string last = Make(ada_, "Cumin");
+  Reply list = Get("/admin/content/site.recipe", ada_);
+  EXPECT_TRUE(Has(list.body, "<th>Status</th>")) << list.body;
+  EXPECT_EQ(2u, CountOf(list.body, "<td>Published</td>"));
+  EXPECT_EQ(1u, CountOf(list.body, "<td>Unpublished</td>"));
+  /* With the others, in its place. */
+  EXPECT_LT(list.body.find(first), list.body.find(path)) << list.body;
+  EXPECT_LT(list.body.find(path), list.body.find(last)) << list.body;
+  /* Publishing asks for the title, and writes nothing without it. */
+  Reply edit = Get(path.c_str(), ada_);
+  Reply refused = Post(path, ada_, TokenOf(edit.body, "save"), "&do=publish&title=&notes=b");
+  EXPECT_EQ(200, refused.status);
+  EXPECT_TRUE(Has(refused.body, "is required")) << refused.body;
+  EXPECT_TRUE(Has(refused.body, "name=\"notes\" value=\"b\"")) << "what was typed comes back";
+  EXPECT_TRUE(Has(refused.body, "value=\"publish\""));
+  EXPECT_EQ(1u, CountOf(Get("/admin/content/site.recipe", ada_).body, "<td>Unpublished</td>"));
+  EXPECT_TRUE(Has(Get(path.c_str(), ada_).body, "name=\"notes\" value=\"a\""));
+  Reply published = Post(path, ada_, TokenOf(refused.body, "save"),
+      "&do=publish&title=Basil&notes=b");
+  EXPECT_EQ(303, published.status) << published.body;
+  Reply listed = Get("/admin/content/site.recipe", ada_);
+  EXPECT_TRUE(Has(listed.body, ">Basil</td>"));
+  EXPECT_EQ(3u, CountOf(listed.body, "<td>Published</td>"));
+  EXPECT_EQ(0u, CountOf(listed.body, "<td>Unpublished</td>"));
+  /* Published: one button saves, and a required field cannot be emptied. */
+  Reply after = Get(path.c_str(), ada_);
+  EXPECT_FALSE(Has(after.body, "formnovalidate")) << after.body;
+  EXPECT_FALSE(Has(after.body, "value=\"publish\""));
+  Reply emptied = Post(path, ada_, TokenOf(after.body, "save"), "&do=save&title=&notes=b");
+  EXPECT_EQ(200, emptied.status);
+  EXPECT_TRUE(Has(emptied.body, "is required"));
+  EXPECT_TRUE(Has(Get("/admin/content/site.recipe", ada_).body, ">Basil</td>"));
+}
+
+TEST_F(ContentAdmin, ADraftIsRefusedForWhatIsWrongInItAndNotForWhatIsMissing) {
+  Open();
+  const std::string path = StartNew(ada_);
+  Reply form = Get(path.c_str(), ada_);
+  Reply bad = Post(path, ada_, TokenOf(form.body, "save"),
+      "&do=save&title=&summary=" + Enc(std::string(500, 'x')));
+  EXPECT_EQ(200, bad.status);
+  EXPECT_EQ(1u, CountOf(bad.body, "check its length, range or form"))
+      << "beside the field that does not fit, and not beside the empty title: " << bad.body;
+  EXPECT_FALSE(Has(bad.body, "is required"));
+  EXPECT_TRUE(Has(Get("/admin/content/site.recipe", ada_).body, "Nothing here yet."));
+}
+
+TEST_F(ContentAdmin, OnlyWhoMayPublishIsOfferedItAndMayDoIt) {
+  Open();
+  const std::string writer = Person("writer", {"create", "read", "update"});
+  const std::string chief = Person("chief", {"create", "read", "update", "publish"});
+  const std::string path = StartNew(writer);
+  Reply form = Get(path.c_str(), writer);
+  EXPECT_TRUE(Has(form.body, "value=\"save\" formnovalidate")) << form.body;
+  EXPECT_FALSE(Has(form.body, "value=\"publish\""));
+  EXPECT_EQ(404, Post(path, writer, TokenOf(form.body, "save"), "&do=publish&title=Mine").status);
+  EXPECT_TRUE(Has(Get("/admin/content/site.recipe", ada_).body, "Nothing here yet."));
+  EXPECT_EQ(303, Post(path, writer, TokenOf(form.body, "save"), "&do=save&title=Mine").status);
+  Reply stored = Get(path.c_str(), writer);
+  EXPECT_FALSE(Has(stored.body, "value=\"publish\""));
+  EXPECT_EQ(404, Post(path, writer, TokenOf(stored.body, "save"), "&do=publish&title=Mine").status);
+  EXPECT_EQ(1u, CountOf(Get("/admin/content/site.recipe", ada_).body, "<td>Unpublished</td>"));
+  /* Who may publish is offered it on a new record and on a stored one. */
+  EXPECT_TRUE(Has(Get(StartNew(chief).c_str(), chief).body, "value=\"publish\""));
+  Reply theirs = Get(path.c_str(), chief);
+  EXPECT_TRUE(Has(theirs.body, "value=\"publish\"")) << theirs.body;
+  EXPECT_EQ(303, Post(path, chief, TokenOf(theirs.body, "save"), "&do=publish&title=Mine").status);
+  EXPECT_EQ(1u, CountOf(Get("/admin/content/site.recipe", ada_).body, "<td>Published</td>"));
+  /* A published record is saved by whoever may update it, as before. */
+  Reply later = Get(path.c_str(), writer);
+  EXPECT_EQ(303, Post(path, writer, TokenOf(later.body, "save"), "&do=save&title=Ours").status);
+  EXPECT_TRUE(Has(Get("/admin/content/site.recipe", ada_).body, ">Ours</td>"));
+  /* Configuration has no publish: its Save does it. */
+  const std::string banner = StartNew(ada_, kConfig);
+  Reply config = Get(banner.c_str(), ada_);
+  EXPECT_FALSE(Has(config.body, "formnovalidate")) << config.body;
+  EXPECT_EQ(404,
+      Post(banner, ada_, TokenOf(config.body, "save"), "&do=publish&text=x&confirm=site.banner")
+          .status);
+}
+
+TEST_F(ContentFields, AnEmptiedFieldIsClearedWhateverItsKind) {
+  OpenTyped();
+  const std::string path = StartNew(ada_, kInvoice);
+  Reply form = Get(path.c_str(), ada_);
+  ASSERT_EQ(303, Post(path, ada_, TokenOf(form.body, "save"),
+                     "&do=save&title=Rent&qty=5&price=1.50&paid=true&due=2026-11-12")
+                     .status);
+  /* Unpublished: every field may be emptied, the required one too. */
+  Reply edit = Get(path.c_str(), ada_);
+  Reply cleared = Post(path, ada_, TokenOf(edit.body, "save"),
+      "&do=save&title=&qty=&price=&paid=&due=2026-11-12");
+  ASSERT_EQ(303, cleared.status) << cleared.body;
+  Reply again = Get(path.c_str(), ada_);
+  EXPECT_EQ("", ValueOf(again.body, "title")) << again.body;
+  EXPECT_EQ("", ValueOf(again.body, "qty"));
+  EXPECT_EQ("", ValueOf(again.body, "price"));
+  EXPECT_FALSE(Has(again.body, "<option value=\"true\" selected>"));
+  EXPECT_EQ("2026-11-12", ValueOf(again.body, "due"));
+  /* Published: a field that is not required is emptied, a required one is not. */
+  ASSERT_EQ(303, Post(path, ada_, TokenOf(again.body, "save"),
+                     "&do=publish&title=Rent&qty=5&due=2026-11-12")
+                     .status);
+  Reply live = Get(path.c_str(), ada_);
+  ASSERT_EQ(303, Post(path, ada_, TokenOf(live.body, "save"), "&do=save&title=Rent&qty=&due=")
+                     .status);
+  Reply last = Get(path.c_str(), ada_);
+  EXPECT_EQ("", ValueOf(last.body, "qty"));
+  EXPECT_EQ("", ValueOf(last.body, "due"));
+  Reply no = Post(path, ada_, TokenOf(last.body, "save"), "&do=save&title=");
+  EXPECT_EQ(200, no.status);
+  EXPECT_TRUE(Has(no.body, "is required"));
+}
+
+TEST_F(ContentFields, AnUnpublishedRecordIsOfferedToWhoWorksOnItsTypeAlone) {
+  OpenTyped();
+  const std::string live = Make(ada_, "Live soup");
+  const std::string lid = live.substr(live.rfind('/') + 1);
+  const std::string draft = StartNew(ada_);
+  const std::string did = draft.substr(draft.rfind('/') + 1);
+  Reply blank = Get(draft.c_str(), ada_);
+  ASSERT_EQ(303, Post(draft, ada_, TokenOf(blank.body, "save"), "&do=save&title=Draft+soup").status);
+  /* Both write invoices and may read recipes; carol may also update recipes. */
+  const std::string bob = Person("bob", {"create", "read", "update"}, kInvoice);
+  const std::string carol = Person("carol", {"create", "read", "update"}, kInvoice);
+  {
+    GDEFCORE_Catalog * catalog = Catalog();
+    for (const auto & [role, label] : std::vector<std::pair<std::string, std::string>>{
+             {"role-bob", "read site.recipe"}, {"role-carol", "read site.recipe"},
+             {"role-carol", "update site.recipe"}}) {
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_access_grant(catalog, role.c_str(), role.size(), label.c_str(), label.size(),
+              "core.role", 9));
+    }
+    gdefcore_catalog_destroy(catalog);
+  }
+  const std::string offered = "value=\"" + did + "\" label=\"site.recipe: Draft soup\"";
+  const std::string at = StartNew(carol, kInvoice);
+  Reply hers = Get(at.c_str(), carol);
+  EXPECT_TRUE(Has(hers.body, offered.c_str())) << hers.body;
+  EXPECT_TRUE(Has(hers.body, lid.c_str()));
+  EXPECT_EQ(303, Post(at, carol, TokenOf(hers.body, "save"),
+                     "&do=save&title=Rent&customer=" + did).status);
+  const std::string his_at = StartNew(bob, kInvoice);
+  Reply his = Get(his_at.c_str(), bob);
+  EXPECT_TRUE(Has(his.body, lid.c_str())) << "CONTROL: a published one is offered: " << his.body;
+  EXPECT_FALSE(Has(his.body, did.c_str())) << his.body;
+  EXPECT_FALSE(Has(his.body, "Draft soup"));
+  Reply typed = Post(his_at, bob, TokenOf(his.body, "save"),
+      "&do=save&title=Rent&customer=" + did);
+  EXPECT_EQ(200, typed.status);
+  EXPECT_TRUE(Has(typed.body, "must be the id of one of the entities offered")) << typed.body;
 }
 
 int main(int argc, char ** argv) {

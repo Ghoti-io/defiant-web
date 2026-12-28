@@ -104,7 +104,7 @@ class ViewsAdmin : public Edge {
     GDEFCORE_Field recipe[3] = {Field("title", 1, 0), Field("course", 0, 0), Field("notes", 0, 1)};
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_type_define(catalog, kType, strlen(kType), GDEFCORE_TYPE_CONTENT, recipe, 3));
-    for (const char * action : {"create", "read", "update", "delete"}) {
+    for (const char * action : {"create", "read", "update", "delete", "publish"}) {
       Allow(catalog, kType, action, {"admin"});
     }
     /* A program's first start declares and grants this; the fixture leaves it to the test. */
@@ -162,7 +162,7 @@ class ViewsAdmin : public Edge {
     const std::string path = HeaderValue(made, "Location");
     Reply form = Get(path.c_str(), ada_);
     Reply saved = PostRaw(path.c_str(), ada_,
-        "token=" + TokenOf(form.body, "save") + "&do=save&title=" + Enc(title) +
+        "token=" + TokenOf(form.body, "save") + "&do=publish&title=" + Enc(title) +
             "&course=" + Enc(course) + "&notes=" + Enc(notes));
     ASSERT_EQ(303, saved.status) << saved.body;
   }

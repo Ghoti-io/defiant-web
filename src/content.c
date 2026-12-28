@@ -151,6 +151,28 @@ static int may_touch(struct Ctx * c, const char * type) {
          allowed(c, GDEFCORE_ACTION_DELETE, type, NULL);
 }
 
+/* Whether readers see the record. */
+static int is_published(struct Ctx * c, const char * id) {
+  int state = 0;
+  return gdefcore_entity_state(c->catalog, id, GDEFCORE_PUBLIC_ID_LEN, &state) ==
+             GDEFCORE_OK &&
+         state == GDEFCORE_STATE_PUBLISHED;
+}
+
+/* Whether the person may publish what the form is of. A record not stored yet
+ * has nothing to be asked about: the question is what they may do to a record
+ * they are making. */
+static int may_publish(struct Ctx * c, const char * type, const char * id, int stored) {
+  int ok = 0;
+  if (stored) {
+    return allowed(c, GDEFCORE_ACTION_PUBLISH, type, id);
+  }
+  return may_create(c, type) &&
+         gdefcore_access_can_new(c->catalog, c->request, GDEFCORE_ACTION_PUBLISH,
+             strlen(GDEFCORE_ACTION_PUBLISH), type, strlen(type), &ok) == GDEFCORE_OK &&
+         ok;
+}
+
 static int has_revision(struct Ctx * c, const char * id) {
   size_t count = 0;
   return gdefcore_entity_revision_count(c->catalog, id, GDEFCORE_PUBLIC_ID_LEN, &count) ==
@@ -486,7 +508,7 @@ static int cell(struct Ctx * c, struct Page * page, const char * id, const char 
   int locked = 0;
   size_t n;
   int rc = 0;
-  if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0,
+  if (gdefcore_access_read_saved(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0,
           field, strlen(field), &texts, &lens, &count, &locked, NULL) != GDEFCORE_OK) {
     return 0;
   }
@@ -557,6 +579,9 @@ static int list_page(struct Ctx * c, const char * type, unsigned long page_no,
   query.type_name_len = strlen(type);
   query.offset = (uint64_t)(page_no - 1) * CONTENT_PAGE_SIZE;
   query.limit = CONTENT_PAGE_SIZE;
+  /* A screen where records are worked on: the unpublished ones are here too,
+   * to whoever may read them. */
+  query.flags = GDEFCORE_ACCESS_LIST_UNPUBLISHED;
   if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &count, &total) !=
       GDEFCORE_OK) {
     ids = NULL;
@@ -574,7 +599,7 @@ static int list_page(struct Ctx * c, const char * type, unsigned long page_no,
       goto fail;
     }
   }
-  if (page_str(&page, "<th></th></tr></thead><tbody>") != 0) {
+  if (page_str(&page, "<th>Status</th><th></th></tr></thead><tbody>") != 0) {
     goto fail;
   }
   for (i = 0; i < count; i++) {
@@ -593,7 +618,9 @@ static int list_page(struct Ctx * c, const char * type, unsigned long page_no,
         goto fail;
       }
     }
-    if (page_str(&page, "<td>") != 0 ||
+    if (page_str(&page, is_published(c, ids[i]) ? "<td>Published</td>"
+                                                : "<td>Unpublished</td>") != 0 ||
+        page_str(&page, "<td>") != 0 ||
         (may_edit &&
             (page_str(&page, "<a href=\"" CONTENT_BASE "/") != 0 ||
                 page_esc(&page, type, strlen(type)) != 0 || page_str(&page, "/") != 0 ||
@@ -842,8 +869,10 @@ struct Refs {
   char label[REFS_MAX][CONTENT_CELL_MAX + 1];
 };
 
-static void label_of(struct Ctx * c, const char * type, const char * id, char * out,
-    size_t cap) {
+/* A name to know the entity by: its first field that has something to show.
+ * With @p saved it may be one that is not published. */
+static void label_of(struct Ctx * c, const char * type, const char * id, int saved,
+    char * out, size_t cap) {
   char names[CONTENT_COLUMNS][64];
   size_t ncols = columns_of(c, type, names);
   size_t k;
@@ -853,8 +882,9 @@ static void label_of(struct Ctx * c, const char * type, const char * id, char * 
     size_t * lens = NULL;
     size_t count = 0;
     int locked = 0;
-    if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0,
-            names[k], strlen(names[k]), &texts, &lens, &count, &locked, NULL) == GDEFCORE_OK) {
+    if ((saved ? gdefcore_access_read_saved : gdefcore_access_read)(c->catalog, c->request,
+            id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0, names[k], strlen(names[k]), &texts, &lens,
+            &count, &locked, NULL) == GDEFCORE_OK) {
       if (count > 0 && texts[0] != NULL && lens[0] > 0) {
         size_t n = lens[0] < cap - 1 ? lens[0] : cap - 1;
         while (n > 0 && n < lens[0] && ((unsigned char)texts[0][n] & 0xC0) == 0x80) {
@@ -897,11 +927,14 @@ static void refs_add(struct Ctx * c, const char * type, struct Refs * r, size_t 
   uint64_t total = 0;
   size_t i;
   size_t end = most < REFS_MAX - r->n ? r->n + most : REFS_MAX;
+  /* Of a type the person works on, the unpublished records are offered too. */
+  int saved = may_touch(c, type);
   memset(&query, 0, sizeof query);
   query.size = sizeof query;
   query.type_name = type;
   query.type_name_len = strlen(type);
   query.limit = 40;
+  query.flags = saved ? GDEFCORE_ACCESS_LIST_UNPUBLISHED : 0;
   if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &nids, &total) !=
       GDEFCORE_OK) {
     return;
@@ -911,7 +944,7 @@ static void refs_add(struct Ctx * c, const char * type, struct Refs * r, size_t 
     if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
       continue;
     }
-    label_of(c, type, ids[i], text, sizeof text);
+    label_of(c, type, ids[i], saved, text, sizeof text);
     memcpy(r->id[r->n], ids[i], GDEFCORE_PUBLIC_ID_LEN + 1);
     ref_label(r->label[r->n], sizeof r->label[r->n], type, text[0] != '\0' ? text : ids[i]);
     r->n++;
@@ -1521,6 +1554,9 @@ out:
 static int draw_form(struct Ctx * c, struct Page * page, const char * type, int kind,
     const char * id, int stored, const struct Schema * s, const struct Src * src,
     const GDEFCORE_Form * form, const struct Redraw * again, int notice) {
+  /* Content that is not published is saved as it is, and published by its own
+   * button. Saving configuration, or a published record, publishes it. */
+  int unpublished = kind == GDEFCORE_TYPE_CONTENT && !is_published(c, id);
   struct Draw d;
   size_t j;
   int rc = -1;
@@ -1576,8 +1612,22 @@ static int draw_form(struct Ctx * c, struct Page * page, const char * type, int 
                      "value=\"\"></label></p>") != 0) {
     goto out;
   }
-  rc = page_str(page, "<p><button type=\"submit\" name=\"do\" value=\"save\">Save"
-                      "</button> <button type=\"submit\" name=\"do\" value=\"more\">Add rows</button></p></form>");
+  if (unpublished) {
+    /* Neither asks the browser to check the required fields: publishing does. */
+    rc = page_str(page, "<p><button type=\"submit\" name=\"do\" value=\"save\" formnovalidate>"
+                        "Save</button> <button type=\"submit\" name=\"do\" value=\"more\" "
+                        "formnovalidate>Add rows</button>") != 0 ||
+         (may_publish(c, type, id, stored) &&
+             page_str(page, " <button type=\"submit\" name=\"do\" value=\"publish\">"
+                            "Publish</button>") != 0) ||
+         page_str(page, "</p></form>") != 0
+             ? -1
+             : 0;
+  } else {
+    rc = page_str(page, "<p><button type=\"submit\" name=\"do\" value=\"save\">Save"
+                        "</button> <button type=\"submit\" name=\"do\" value=\"more\">Add rows"
+                        "</button></p></form>");
+  }
 out:
   return rc;
 }
@@ -1734,6 +1784,18 @@ static int list_names(const struct TargetList * list, const char * type) {
   return 0;
 }
 
+/* Whether the person may name the entity in a reference: one they may read,
+ * and of a type they work on, one that is not published yet. */
+static int may_name(struct Ctx * c, const char * type, const char * id) {
+  int ok = 0;
+  if (!may_touch(c, type)) {
+    return allowed(c, GDEFCORE_ACTION_READ, type, id);
+  }
+  return gdefcore_access_sees_saved(c->catalog, c->request, type, strlen(type), id, &ok) ==
+             GDEFCORE_OK &&
+         ok;
+}
+
 /* The message for a value that is not of its field's type, or NULL when it is
  * (the core asks again when it is saved, and is the authority). A reference is
  * also checked to be one the person may read, of a type the field names
@@ -1819,7 +1881,7 @@ static const char * typed_msg(struct Ctx * c, const GDEFCORE_FieldInfo * f,
       if (got_n <= CONTENT_TYPE_MAX) {
         memcpy(type, got, got_n);
         type[got_n] = '\0';
-        ok = list_names(list, type) && allowed(c, GDEFCORE_ACTION_READ, type, canon);
+        ok = list_names(list, type) && may_name(c, type, canon);
       }
       gdefcore_text_free(c->catalog, got);
     }
@@ -1880,6 +1942,7 @@ struct Vctx {
   const char * id;
   int stored;
   int by_tree;
+  int publishing; /* required fields and groups are asked for */
   const char * body;
   size_t body_len;
   struct Errs * errs;
@@ -1930,6 +1993,9 @@ static void validate_group(const struct Vctx * v, size_t gi, const char * prefix
     kept++;
   }
   if (g->required && kept == 0) {
+    if (!v->publishing) {
+      return;
+    }
     char gname[NAME_MAX_CTL];
     snprintf(gname, sizeof gname, "%s%.*s-0", prefix, (int)fname_len(g), fname(g));
     err_add(v->errs, gname, "at least one is required");
@@ -1976,7 +2042,7 @@ static void validate_fields(const struct Vctx * v, size_t parent, const char * p
       }
       free(got);
     }
-    if (f->required && given == 0) {
+    if (v->publishing && f->required && given == 0) {
       err_add(v->errs, cname, "is required");
     }
   }
@@ -2113,20 +2179,16 @@ static int collect_flat(struct Ctx * c, const struct Schema * s, const char * ty
     fl->values[slot].count = count;
     if (count == 0) {
       /* Nothing typed. A field that holds nothing stays as it is. One that
-       * held a value is cleared: a many field by no values, a single one by an
-       * empty text (the core's rule). A required field is refused before this. */
+       * held a value is cleared, by no values; a single text that is not
+       * required is instead set to the empty text. The form is filled in the
+       * record's own language, where a required text emptied is no value. */
       if (as_tree || !stored || !held(c, type, id, lang, lang_n, fl->names[slot])) {
         continue;
       }
-      if (!f->many && (f->type == GDEFSTOR_FIELD_TEXT || f->type == 0)) {
+      if (!f->many && !f->required && (f->type == GDEFSTOR_FIELD_TEXT || f->type == 0)) {
         fl->slots[slot][0] = "";
         fl->lens[slot][0] = 0;
         fl->values[slot].count = 1;
-      } else if (!f->many) {
-        /* A save of values cannot empty a single field that is not text. */
-        err_add(errs, fl->names[slot], "cannot be emptied once it has a value");
-        rc = -1;
-        continue;
       }
     }
     fl->n++;
@@ -2290,9 +2352,13 @@ static int build_fields(const struct Vctx * v, size_t parent, const char * prefi
  * (the groups' items kept by id, the fields the person may not update as they
  * are); any other type's root fields are saved as values, which leaves what the
  * form does not carry alone.
+ *
+ * Content that is not published is saved without being published, with no
+ * required field asked for, unless @p publish: then it is saved and published.
  */
 static int save_post(struct Ctx * c, const char * type, int kind, const char * id,
-    const char * body, size_t body_len, int more, struct GDEFWEB_Admin_Reply * out) {
+    const char * body, size_t body_len, int more, int publish,
+    struct GDEFWEB_Admin_Reply * out) {
   struct Schema schema;
   struct Redraw again;
   struct Vctx vc;
@@ -2307,6 +2373,7 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
   int risk = 0;
   GDEFCORE_Result r;
   int as_tree;
+  int draft;
   char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
   size_t lang_n = 0;
   memset(&schema, 0, sizeof schema);
@@ -2318,6 +2385,11 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
   if (stored ? !allowed(c, GDEFCORE_ACTION_UPDATE, type, id) : !may_create(c, type)) {
     return unknown_admin("POST", out);
   }
+  if (publish && (kind != GDEFCORE_TYPE_CONTENT || !may_publish(c, type, id, stored))) {
+    return unknown_admin("POST", out);
+  }
+  /* What this post does: publish what it holds, or only save it. */
+  draft = kind == GDEFCORE_TYPE_CONTENT && !publish && !is_published(c, id);
   if (schema_load(c, type, &schema) != 0) {
     return -1;
   }
@@ -2338,6 +2410,7 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
   vc.id = id;
   vc.stored = stored;
   vc.by_tree = as_tree;
+  vc.publishing = !draft;
   vc.body = body;
   vc.body_len = body_len;
   vc.errs = &again.errs;
@@ -2379,9 +2452,11 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
       if (build_fields(&vc, GDEFCORE_TREE_ROOT, "", nt, 0, ot) != 0) {
         goto again_invalid;
       }
-      r = gdefcore_tree_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, nt);
+      r = (draft ? gdefcore_tree_save_draft : gdefcore_tree_save)(cs, id,
+          GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, nt);
     } else {
-      r = gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, fl->values, fl->n);
+      r = (draft ? gdefcore_entity_save_draft : gdefcore_entity_save)(cs, id,
+          GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, fl->values, fl->n);
     }
     if (r != GDEFCORE_OK) {
       if (r == GDEFCORE_ERR_OOM) {
@@ -2424,7 +2499,7 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
       goto again;
     }
   }
-  say(c->catalog, c->request, GDEFCORE_MESSAGE_STATUS, "Saved.");
+  say(c->catalog, c->request, GDEFCORE_MESSAGE_STATUS, publish ? "Published." : "Saved.");
   rc = redirect_list(out, type);
   goto done;
 again_invalid:
@@ -2631,9 +2706,11 @@ int gdefweb_content_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * ca
       return unknown_admin(method, out);
     }
     if (action_n == 4 && memcmp(action, "save", 4) == 0) {
-      rc = save_post(&c, type, kind, rest, body, body_len, 0, out);
+      rc = save_post(&c, type, kind, rest, body, body_len, 0, 0, out);
     } else if (action_n == 4 && memcmp(action, "more", 4) == 0) {
-      rc = save_post(&c, type, kind, rest, body, body_len, 1, out);
+      rc = save_post(&c, type, kind, rest, body, body_len, 1, 0, out);
+    } else if (action_n == 7 && memcmp(action, "publish", 7) == 0) {
+      rc = save_post(&c, type, kind, rest, body, body_len, 0, 1, out);
     } else if (action_n == 6 && memcmp(action, "delete", 6) == 0) {
       rc = delete_post(&c, type, kind, rest, body, body_len, out);
     } else {

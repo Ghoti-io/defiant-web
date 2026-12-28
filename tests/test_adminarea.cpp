@@ -421,6 +421,17 @@ TEST_F(AdminArea, UndoOffersAndUndoesOnlyWhatTheViewerHoldsThePermissionOf) {
   Person("writer", "writers", {GDEFCORE_ADMIN_UNDO_LABEL, GDEFCORE_POST_WRITE_LABEL});
   std::string writer;
   SignIn("writer", &writer);
+  /* A post is named only to one who may see it. */
+  Revoke("anonymous", "Read posts");
+  Reply unnamed = Get("/admin/undo", writer);
+  EXPECT_TRUE(Has(unnamed.body, "<form")) << unnamed.body;
+  EXPECT_FALSE(Has(unnamed.body, "Hello Title")) << unnamed.body;
+  {
+    GDEFCORE_Catalog * catalog = Catalog();
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant(catalog, "writers", 7, "Read posts", 10, "core.role", 9));
+    gdefcore_catalog_destroy(catalog);
+  }
   Reply posts = Get("/admin/undo", writer);
   EXPECT_TRUE(Has(posts.body, "Post Hello Title")) << posts.body;
   EXPECT_FALSE(Has(posts.body, "Role ")) << "UNDO: roles offered without the permission\n" << posts.body;
@@ -507,6 +518,7 @@ TEST_F(AdminArea, AGrantMadeAfterSignInOpensItsPageOnTheNextRequestWithNoNewSign
 
 TEST_F(AdminArea, WritingAPostNeedsTheSignedFormOfThisSession) {
   Open(true);
+  AdminReadsPosts(id_);
   SignIn("ada", &ada_);
   std::string token = InputValue(Get("/admin/post", ada_).body, "token", 0);
   const std::string rest = "&title=Sneak+Post&summary=s&body=b";
@@ -524,6 +536,12 @@ TEST_F(AdminArea, WritingAPostNeedsTheSignedFormOfThisSession) {
   ASSERT_GT(undo_of_post.size(), 8u);
   PostRaw("/admin/post", ada_, "token=" + undo_of_post + "&title=Undo+Token+Post&summary=s&body=b");
   EXPECT_EQ(held, Epoch()) << "TOKEN: the post form wrote on the undo form's token";
+  /* The post form publishes, so it refuses a post without its title. */
+  held = Epoch();
+  Reply untitled = PostForm("/admin/post", ada_,
+      "token=" + InputValue(Get("/admin/post", ada_).body, "token", 0) + "&summary=s&body=b");
+  EXPECT_FALSE(Has(Messages(untitled.body), "Saved.")) << untitled.body;
+  EXPECT_EQ(held, Epoch()) << "REQUIRED: a post with no title was written";
   uint64_t before = Epoch();
   Reply done = PostForm("/admin/post", ada_, "token=" + token + rest);
   EXPECT_TRUE(Has(Messages(done.body), "Saved.")) << "CONTROL: " << Messages(done.body);

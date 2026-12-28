@@ -130,8 +130,8 @@ plant typed-value-not-checked src/content.c testContent ContentFields.AValueOfTh
 # A reference is accepted when the person could not have chosen it.
 PLANT_NEED_TEXT='typed.status'
 plant reference-readability-not-checked src/content.c testContent ContentFields.ACustomerOnlyTheEditorMaySeeIsNotOfferedAndNotAccepted \
-  '        ok = list_names(list, type) && allowed(c, GDEFCORE_ACTION_READ, type, canon);' \
-  '        ok = list_names(list, type);'
+  '        ok = list_names(list, type) && may_name(c, type, canon);' \
+  '        ok = list_names(list, type) && (may_name(c, type, canon) || 1);'
 
 # The entities a reference offers are listed without the access filter.
 PLANT_NEED_TEXT='not offered'
@@ -144,8 +144,8 @@ plant references-offered-unfiltered src/content.c testContent ContentFields.ACus
 # An id of a type the field does not name is accepted.
 PLANT_NEED_TEXT='typed.status'
 plant reference-of-any-type-accepted src/content.c testContent ContentFields.AReferenceOffersAndAcceptsOnlyItsTargetTypes \
-  '        ok = list_names(list, type) && allowed(c, GDEFCORE_ACTION_READ, type, canon);' \
-  '        ok = allowed(c, GDEFCORE_ACTION_READ, type, canon);'
+  '        ok = list_names(list, type) && may_name(c, type, canon);' \
+  '        ok = may_name(c, type, canon);'
 
 # A field with a target list is offered every type.
 PLANT_NEED_TEXT='CountOf(form.body'

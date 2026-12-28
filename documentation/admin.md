@@ -51,8 +51,32 @@ fields each type declares, so a type defined at any time has them. A type is
 shown only to someone who may create, update or delete some entry of it; to
 anyone else it does not exist.
 
+### Saving and publishing
+
+Content that is not published, a new entry included, has **Save**, **Add
+rows** and, for whoever may publish it, **Publish**. Save stores what is typed
+without publishing it and asks for no required field; what is wrong in a value
+that is there (its length, range or form) is still refused. Publish saves and
+publishes, and asks for every required field and group. A published entry has
+**Save**, which saves and publishes, so a required field cannot be emptied
+there. Configuration has only that Save.
+
+Publishing needs the `publish` permission on the type. No permission is
+declared for a type by itself, so until a site declares one and grants it,
+entries of the type can be saved here and not published. On an entry not stored
+yet the question is what the person may do to one they are creating (the core's
+`gdefcore_access_can_new()`): an unconditioned grant or an `own` one offers the
+button, a grant that depends on the entry's values does not until it has been
+saved once. Editing needs `update` as before; `publish` alone does not.
+
+A type's list shows every saved entry the person may read, published or not,
+and says which each one is. Emptying an input clears the field, whatever its
+type.
+
 A reference field offers, by name, the entries of its target types that the
-person may read, and refuses an id of any other. A field that declares no
+person may read, and refuses an id of any other. Unpublished entries are offered
+and accepted only for a target type the person may manage; for any other type,
+published ones alone. A field that declares no
 target (a personal field's subject, for one) offers every kind of content. The
 list offered is bounded, and an id typed in is checked when the form is saved.
 
@@ -63,7 +87,7 @@ to the record's own. The edit form is filled from, and saves to, the record's
 **source** language, so an empty input clears only what that language holds. A
 new record, and a post written at `/admin/post`, take the site's default
 language as their source; the undo page names a post in the post's own
-language. The built-in `core.` types are written in `en`. There is no editor
+language, and only to whoever may read that post. The built-in `core.` types are written in `en`. There is no editor
 for translations.
 
 `/admin/files` takes uploads, and `/files/<id>/<name>` gives one to a visitor
