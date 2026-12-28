@@ -91,8 +91,8 @@ plant version-not-compared src/content.c testContent ContentAdmin.AFormOpenedBef
 # A token made for another purpose of the same session is taken for this one.
 PLANT_NEED_TEXT='ada_, drop'
 plant token-purpose-not-checked src/content.c testContent ContentAdmin.EveryFormIsSignedForItsSessionItsPurposeAndItsEntity \
-  '      got_len == strlen(form_id) && memcmp(got_form, form_id, got_len) == 0) {' \
-  '      ((void)form_id, got_len > 0)) {'
+  '      got_len == strlen(name) && memcmp(got_form, name, got_len) == 0) {' \
+  '      got_len > 0) {'
 
 # A content entity is deleted without the box being ticked.
 PLANT_NEED_TEXT='unticked.body, "Nothing was changed"'

@@ -323,6 +323,18 @@ TEST_F(Uploads, AFileOnlyATranslationsListNamesIsGivenToWhoMayReadIt) {
   gdefcore_catalog_destroy(catalog);
 }
 
+/* A file's record is written in one language; a site whose default is another
+ * still lists it by that name. */
+TEST_F(Uploads, AFileIsListedByNameWhateverTheSitesDefault) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Languages(catalog, "fr en");
+  EXPECT_EQ(303, Upload(ada_, "soupe.png", "image/png", kPng).status);
+  Reply list = Get("/admin/files", ada_);
+  EXPECT_NE(std::string::npos, list.body.find("soupe.png")) << list.body;
+  gdefcore_catalog_destroy(catalog);
+}
+
 TEST_F(Uploads, AFileNameTooLongForTheHeaderIsCutBetweenCharacters) {
   Open();
   /* The plain form holds 60 bytes: 59 and a two-byte character puts that

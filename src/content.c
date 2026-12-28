@@ -223,6 +223,39 @@ static int values_fit(struct Ctx * c, const char * body, size_t body_len,
   return ok;
 }
 
+static int edit_language(struct Ctx * c, const char * type, size_t type_n, const char * id,
+    char out[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * out_n);
+
+/* Room for a form's name in its token. */
+#define FORM_NAME_SIZE (32 + GDEFCORE_LANGUAGE_TAG_SIZE)
+
+/* The name a form's token is signed and checked under. The values of a save are
+ * read back in the language the form was filled in, so the save's name carries
+ * it: a form signed before a new record's language moved (the site's default
+ * changed) is out of date. */
+static int form_name(struct Ctx * c, const char * form_id, const char * id,
+    char out[FORM_NAME_SIZE]) {
+  char * type = NULL;
+  size_t type_n = 0;
+  char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t lang_n = 0;
+  int rc;
+  if (strcmp(form_id, "content-save") != 0) {
+    snprintf(out, FORM_NAME_SIZE, "%s", form_id);
+    return 0;
+  }
+  if (gdefcore_entity_type(c->catalog, id, GDEFCORE_PUBLIC_ID_LEN, &type, &type_n) !=
+      GDEFCORE_OK) {
+    return -1;
+  }
+  rc = edit_language(c, type, type_n, id, lang, &lang_n);
+  gdefcore_text_free(c->catalog, type);
+  if (rc == 0) {
+    snprintf(out, FORM_NAME_SIZE, "%s:%.*s", form_id, (int)lang_n, lang);
+  }
+  return rc;
+}
+
 /* A purpose's token, checked: genuine for this session, made for this purpose
  * and this entity. Its base version is given back. */
 static int token_ok(struct Ctx * c, const char * body, size_t body_len,
@@ -231,18 +264,20 @@ static int token_ok(struct Ctx * c, const char * body, size_t body_len,
   size_t token_n = 0;
   unsigned char raw[3072];
   size_t raw_n = 0;
-  char got_form[32];
+  char got_form[FORM_NAME_SIZE];
   size_t got_len = 0;
+  char name[FORM_NAME_SIZE];
   char target[GDEFCORE_PUBLIC_ID_LEN + 1];
   uint64_t b = 0;
   int ok = 0;
-  if (form_field_alloc(body, body_len, "token", 0, &token, &token_n) == 0 &&
+  if (form_name(c, form_id, id, name) == 0 &&
+      form_field_alloc(body, body_len, "token", 0, &token, &token_n) == 0 &&
       b64_decode(token, raw, sizeof raw, &raw_n) == 0 &&
       gdefcore_form_check(c->catalog, c->request, c->keyring, c->root, c->root_len,
           c->session, c->session_len, (const char *)raw, raw_n, NULL) == GDEFCORE_OK &&
       token_meta(raw, raw_n, got_form, sizeof got_form, &got_len, target, &b) == 0 &&
       same_target(target, id) &&
-      got_len == strlen(form_id) && memcmp(got_form, form_id, got_len) == 0) {
+      got_len == strlen(name) && memcmp(got_form, name, got_len) == 0) {
     ok = 1;
     if (base != NULL) {
       *base = b;
@@ -333,9 +368,11 @@ static int sign(struct Ctx * c, const char * form_id, const char * target, char 
   {
     char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
     size_t lang_n = 0;
-    if (edit_language(c, type, type_n, target, lang, &lang_n) == 0) {
+    char named[FORM_NAME_SIZE];
+    if (edit_language(c, type, type_n, target, lang, &lang_n) == 0 &&
+        form_name(c, form_id, target, named) == 0) {
       rc = sign_b64_in(c->alloc, c->catalog, c->request, c->keyring, c->root, c->root_len,
-          c->session, c->session_len, form_id, target, lang, values, n, out);
+          c->session, c->session_len, named, target, lang, values, n, out);
     }
   }
   for (i = 0; i < n; i++) {

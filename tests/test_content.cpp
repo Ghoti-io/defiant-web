@@ -1022,6 +1022,50 @@ TEST_F(ContentLanguages, ANewRecordIsWrittenInTheSitesDefaultLanguage) {
   gdefcore_catalog_destroy(catalog);
 }
 
+/* A new record's form is filled and saved in the site's default. One signed
+ * before the default changed would be saved under another language than it was
+ * filled in, so it is out of date. */
+TEST_F(ContentLanguages, ANewRecordsFormSignedBeforeTheDefaultChangedIsStale) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Define(catalog);
+  Languages(catalog, "fr en");
+  const std::string path = StartNew(ada_, "site.story");
+  Reply form = Get(path.c_str(), ada_);
+  Languages(catalog, "en fr");
+  Reply saved = Post(path, ada_, TokenOf(form.body, "save"), "&do=save&title=Soupe");
+  EXPECT_EQ(200, saved.status) << saved.body;
+  EXPECT_TRUE(Has(saved.body, "this was changed while you were editing")) << saved.body;
+  const std::string made = path.substr(path.rfind('/') + 1);
+  EXPECT_EQ("", SourceOf(catalog, made));
+  /* The form drawn with the refusal is the current one. */
+  Reply again = Post(path, ada_, TokenOf(saved.body, "save"), "&do=save&title=Soup");
+  EXPECT_EQ(303, again.status) << again.body;
+  EXPECT_EQ("en", SourceOf(catalog, made));
+  gdefcore_catalog_destroy(catalog);
+}
+
+TEST_F(ContentLanguages, AReferenceIsLabelledInTheSitesDefault) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Define(catalog);
+  GDEFCORE_Field pick[2] = {Field("title", 1, 0, 80), Field("story", 0, 0, 0)};
+  pick[1].type = GDEFSTOR_FIELD_REFERENCE;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, "site.pick", 9, GDEFCORE_TYPE_CONTENT, pick, 2));
+  for (const char * action : {"create", "read", "update", "delete"}) {
+    Allow(catalog, "site.pick", action, {"admin"});
+  }
+  Languages(catalog, "en fr");
+  const std::string made = Create(catalog, "site.story");
+  Save(catalog, made, "en", {{"title", "Soup"}});
+  Save(catalog, made, "fr", {{"title", "Soupe"}});
+  Languages(catalog, "fr en");
+  Reply form = Get(StartNew(ada_, "site.pick").c_str(), ada_);
+  EXPECT_TRUE(Has(form.body, "label=\"site.story: Soupe\"")) << form.body;
+  gdefcore_catalog_destroy(catalog);
+}
+
 /* A field the person may not read is drawn empty, so saving the form empty
  * leaves it as it is. */
 TEST_F(ContentLanguages, AFieldThePersonMayNotReadIsNotClearedByAnEmptyInput) {
