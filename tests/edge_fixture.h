@@ -36,6 +36,7 @@
 #include <ghoti.io/defiant-core/layout.h>
 #include <ghoti.io/defiant-core/form.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/template.h>
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-storage-memory/memory.h>
@@ -622,6 +623,32 @@ class Edge : public ::testing::Test {
       }
     }
     gdefcore_catalog_destroy(catalog);
+  }
+
+  /* Declare the site's languages, the default first. */
+  static void Languages(GDEFCORE_Catalog * catalog, const char * list) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_declare(catalog));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_settings_stage(cs, GDEFCORE_SETTING_LANGUAGES,
+            strlen(GDEFCORE_SETTING_LANGUAGES), list, strlen(list), NULL));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  /* The source language of an entity, or "" when it has none. */
+  static std::string SourceOf(GDEFCORE_Catalog * catalog, const std::string & entity) {
+    char * lang = NULL;
+    size_t n = 0;
+    std::string out;
+    if (gdefcore_entity_source_language(catalog, NULL, GDEFCORE_VIEW_CURRENT, entity.data(),
+            entity.size(), &lang, &n) == GDEFCORE_OK &&
+        lang != NULL) {
+      out.assign(lang, n);
+    }
+    gdefcore_text_free(catalog, lang);
+    return out;
   }
 
   void Publish(const char * id, const char * alias, const char * title) {

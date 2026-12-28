@@ -58,6 +58,7 @@ struct Page {
 #define session_raw gdefweb_kit_session_raw
 #define token_meta gdefweb_kit_token_meta
 #define sign_b64 gdefweb_kit_sign_b64
+#define sign_b64_in gdefweb_kit_sign_b64_in
 #define one_value gdefweb_kit_one_value
 #define redirect gdefweb_kit_redirect
 #define redirect_to gdefweb_kit_redirect_to
@@ -86,6 +87,9 @@ int form_field_alloc(const char * body, size_t n, const char * name, size_t nth,
 int session_raw(const char * session, unsigned char * raw, size_t cap, size_t * out_n);
 int token_meta(const unsigned char * raw, size_t n, char * form_id, size_t form_cap, size_t * form_len, char * target, uint64_t * base);
 int sign_b64(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog, GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len, const char * session, size_t session_len, const char * form_id, const char * target, const GDEFCORE_Value * values, size_t nvalues, char ** out);
+/* sign_b64() for a form filled from, and saved in, language @p lang rather
+ * than the system's `en`. */
+int sign_b64_in(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog, GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len, const char * session, size_t session_len, const char * form_id, const char * target, const char * lang, const GDEFCORE_Value * values, size_t nvalues, char ** out);
 int one_value(GDEFCORE_Value * value, const char * field, const char * text, const char ** slot, size_t * lens);
 int redirect(struct GDEFWEB_Admin_Reply * out, const char * location);
 int redirect_to(struct GDEFWEB_Admin_Reply * out, const char * path);

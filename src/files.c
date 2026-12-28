@@ -116,7 +116,7 @@ static int first_value(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request, c
   int locked = 0;
   int ok = 0;
   out[0] = '\0';
-  if (gdefcore_access_read(catalog, request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, field,
+  if (gdefcore_access_read(catalog, request, id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0, field,
           strlen(field), &texts, &lens, &count, &locked, NULL) != GDEFCORE_OK) {
     return 0;
   }

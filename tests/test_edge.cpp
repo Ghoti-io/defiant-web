@@ -1333,6 +1333,43 @@ TEST_F(Edge, AdminWritePost) {
   EXPECT_FALSE(Has(Visit("/"), "Lax Post"));
 }
 
+/* A new post is written in the site's default language, and the pages that
+ * name a post read it in the language it was written in. */
+TEST_F(Edge, AdminWritesAPostInTheSitesDefaultLanguage) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  Site(id);
+  GDEFCORE_Catalog * catalog = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
+  Languages(catalog, "fr en");
+  std::string cookie = CookieLine(Login("ada", "secret"));
+  Reply form = Get("/admin/post", cookie);
+  std::string token = InputValue(form.body, "token", 0);
+  ASSERT_FALSE(token.empty());
+  Reply done = PostForm("/admin/post", cookie,
+      Form(token, "&title=Mots+Neufs&summary=Resume&body=Corps"));
+  EXPECT_TRUE(Has(done.body, "Saved")) << done.body;
+  char ** ids = NULL;
+  size_t count = 0;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_ids(catalog, "site.post", 9, &ids, &count));
+  size_t french = 0;
+  size_t english = 0;
+  for (size_t i = 0; i < count; i++) {
+    const std::string source = SourceOf(catalog, ids[i]);
+    french += source == "fr" ? 1 : 0;
+    english += source == "en" ? 1 : 0;
+  }
+  EXPECT_EQ(1u, french);
+  EXPECT_EQ(1u, english) << "CONTROL: the post written before the site had French";
+  gdefcore_ids_free(catalog, ids, count);
+  gdefcore_catalog_destroy(catalog);
+  std::string front = Visit("/");
+  EXPECT_TRUE(Has(front, "Mots Neufs"));
+  EXPECT_TRUE(Has(front, "Hello Title"));
+  Reply undo = Get("/admin/undo", cookie);
+  EXPECT_TRUE(Has(undo.body, "Post Mots Neufs")) << undo.body;
+  EXPECT_TRUE(Has(undo.body, "Post Hello Title"));
+}
+
 TEST_F(Edge, AdminFront) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   Site(id);

@@ -51,6 +51,16 @@ fields each type declares, so a type defined at any time has them. A type is
 shown only to someone who may create, update or delete some entry of it; to
 anyone else it does not exist.
 
+Nothing here chooses a visitor's language: pages show the site's default. A
+list, a reference's label and the Files page show each value in that default
+language (the first tag of `core.languages`, `en` until changed), falling back
+to the record's own. The edit form is filled from, and saves to, the record's
+**source** language, so an empty input clears only what that language holds. A
+new record, and a post written at `/admin/post`, take the site's default
+language as their source; the undo page names a post in the post's own
+language. The built-in `core.` types are written in `en`. There is no editor
+for translations.
+
 `/admin/files` takes uploads, and `/files/<id>/<name>` gives one to a visitor
 who may have it. Uploads are off until the host calls `gdefweb_uploads_bind()`
 ([`uploads.h`](../include/ghoti.io/defiant-web/uploads.h)), and the `defiant`

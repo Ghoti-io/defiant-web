@@ -250,6 +250,79 @@ TEST_F(Uploads, AFileIsPostedByAFormListedAndGivenBackToItsUploaderAlone) {
   EXPECT_EQ(404, Get("/files/short", ada_).status);
 }
 
+/* A file named only in one language's own list is given to whoever may read
+ * the field there, whether or not the site declares that language. */
+TEST_F(Uploads, AFileOnlyATranslationsListNamesIsGivenToWhoMayReadIt) {
+  Open();
+  ASSERT_EQ(303, Upload(ada_, "a.png", "image/png", kPng).status);
+  const std::string file = FirstId(ada_);
+  GDEFCORE_Catalog * catalog = Catalog();
+  GDEFCORE_Field pack[2];
+  memset(pack, 0, sizeof pack);
+  pack[0].size = sizeof pack[0];
+  pack[0].name = "title";
+  pack[0].name_len = 5;
+  pack[0].required = 1;
+  pack[1].size = sizeof pack[1];
+  pack[1].name = "sheets";
+  pack[1].name_len = 6;
+  pack[1].type = GDEFSTOR_FIELD_REFERENCE;
+  pack[1].many = 1;
+  pack[1].per_language = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, "site.pack", 9, GDEFCORE_TYPE_CONTENT, pack, 2));
+  GDEFCORE_Permission perm;
+  memset(&perm, 0, sizeof perm);
+  perm.size = sizeof perm;
+  perm.label = "read site.pack";
+  perm.label_len = strlen(perm.label);
+  perm.module_name = "site";
+  perm.module_name_len = 4;
+  perm.action = "read";
+  perm.action_len = 4;
+  perm.condition = GDEFCORE_ACCESS_ANY;
+  perm.type_name = "site.pack";
+  perm.type_name_len = 9;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog, &perm));
+  const std::string viewer = Person("viewer", false);
+  const std::string stranger = Person("stranger", false);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_grant(catalog, "role-viewer", 11, perm.label, perm.label_len,
+          "core.role", 9));
+  char entity[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog, "site.pack", 9, entity, NULL));
+  const struct {
+    const char * lang;
+    const char * field;
+    const std::string text;
+  } writes[] = {{"en", "title", "Pack"}, {"fr", "sheets", file}};
+  for (const auto & w : writes) {
+    GDEFCORE_Value value;
+    const char * slot;
+    size_t len;
+    OneValue(&value, w.field, w.text.c_str(), &slot, &len);
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, entity, GDEFCORE_PUBLIC_ID_LEN, w.lang, 2, &value, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+  size_t promoted = 0, demoted = 0, removed = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_upload_sweep(catalog, gdefweb_blob_dir_store(blobs_), &policy_,
+          (uint64_t)1 << 60, &promoted, &demoted, &removed));
+  EXPECT_EQ(1u, promoted);
+  EXPECT_EQ(0u, removed);
+  const std::string url = "/files/" + file;
+  for (const char * declared : {"en", "en fr"}) {
+    Languages(catalog, declared);
+    EXPECT_EQ(kPng, Get(url.c_str(), viewer).body) << declared;
+    EXPECT_EQ(404, Get(url.c_str(), stranger).status) << declared;
+  }
+  gdefcore_catalog_destroy(catalog);
+}
+
 TEST_F(Uploads, AFileNameTooLongForTheHeaderIsCutBetweenCharacters) {
   Open();
   /* The plain form holds 60 bytes: 59 and a two-byte character puts that

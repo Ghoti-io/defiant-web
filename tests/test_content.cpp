@@ -499,10 +499,6 @@ TEST_F(ContentAdmin, EmptyingAFieldClearsItAndTheMenuLeadsToTheAdmin) {
   EXPECT_TRUE(Has(Get("/admin", ada_).body, "href=\"/admin/content\""));
 }
 
-int main(int argc, char ** argv) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
-}
 
 /* ---- every field type, rows and groups (web content admin story 2) -------- */
 
@@ -884,4 +880,182 @@ TEST_F(ContentFields, AFieldThePersonMayNotUpdateIsNotOnTheirFormAndIsKeptAsItWa
       "&ship-0-city=Oslo");
   EXPECT_EQ(303, forged.status);
   EXPECT_EQ("keep", ValueOf(Get(path.c_str(), ada_).body, "memo"));
+}
+
+/* ---- the language of a record (fallback reads) ----------------------------- */
+
+namespace {
+
+class ContentLanguages : public ContentAdmin {
+ protected:
+  /* A type whose title, summary and note are each language's own, and one with
+   * a group, which the form saves as a tree. */
+  void Define(GDEFCORE_Catalog * catalog) {
+    GDEFCORE_Field story[3] = {Field("title", 1, 0, 80), Field("summary", 0, 0, 80),
+        Field("note", 0, 0, 80)};
+    for (GDEFCORE_Field & f : story) {
+      f.translatable = 1;
+    }
+    GDEFCORE_Field text = Field("text", 0, 0, 80);
+    text.translatable = 1;
+    GDEFCORE_Field steps[2] = {Field("title", 1, 0, 80), Field("steps", 0, 1, 0)};
+    steps[0].translatable = 1;
+    steps[1].type = GDEFSTOR_FIELD_GROUP;
+    steps[1].children = &text;
+    steps[1].child_count = 1;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.story", 10,
+        GDEFCORE_TYPE_CONTENT, story, 3));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.howto", 10,
+        GDEFCORE_TYPE_CONTENT, steps, 2));
+    for (const char * type : {"site.story", "site.howto"}) {
+      for (const char * action : {"create", "read", "update", "delete"}) {
+        Allow(catalog, type, action, {"admin"});
+      }
+    }
+  }
+
+  static void Save(GDEFCORE_Catalog * catalog, const std::string & entity, const char * lang,
+      const std::vector<std::pair<const char *, const char *>> & values) {
+    std::vector<GDEFCORE_Value> v(values.size());
+    std::vector<const char *> slots(values.size());
+    std::vector<size_t> lens(values.size());
+    for (size_t i = 0; i < values.size(); i++) {
+      OneValue(&v[i], values[i].first, values[i].second, &slots[i], &lens[i]);
+    }
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, entity.data(), entity.size(), lang,
+        strlen(lang), v.data(), v.size()));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  /* What @p lang itself holds for the field, or "" for nothing. */
+  static std::string Own(GDEFCORE_Catalog * catalog, const std::string & entity,
+      const char * lang, const char * field) {
+    char ** texts = NULL;
+    size_t * lens = NULL;
+    size_t count = 0;
+    std::string out;
+    if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, entity.data(),
+            entity.size(), lang, strlen(lang), field, strlen(field), &texts, &lens,
+            &count) == GDEFCORE_OK && count > 0) {
+      out.assign(texts[0], lens[0]);
+    }
+    gdefcore_values_free(catalog, texts, lens, count);
+    return out;
+  }
+
+  static std::string Create(GDEFCORE_Catalog * catalog, const char * type) {
+    char entity[GDEFCORE_PUBLIC_ID_LEN + 1] = {0};
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_create(catalog, type, strlen(type), entity, NULL));
+    return entity;
+  }
+};
+
+}  // namespace
+
+TEST_F(ContentLanguages, ARecordIsListedInTheSitesLanguageAndEditedInItsOwn) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Define(catalog);
+  Languages(catalog, "en fr");
+  const std::string made = Create(catalog, "site.story");
+  Save(catalog, made, "fr", {{"title", "Soupe"}, {"note", "bouillon"}});
+  Save(catalog, made, "en", {{"summary", "A broth"}});
+  const std::string path = "/admin/content/site.story/" + made;
+  /* The list shows each value in the site's default, else the record's own. */
+  Reply listed = Get("/admin/content/site.story", ada_);
+  EXPECT_TRUE(Has(listed.body, ">Soupe</td>")) << listed.body;
+  EXPECT_TRUE(Has(listed.body, ">A broth</td>"));
+  /* The form holds what the record's language holds, and nothing else. */
+  Reply edit = Get(path.c_str(), ada_);
+  EXPECT_TRUE(Has(edit.body, "value=\"Soupe\"")) << edit.body;
+  EXPECT_TRUE(Has(edit.body, "value=\"bouillon\""));
+  EXPECT_FALSE(Has(edit.body, "A broth"));
+  /* An empty input clears what French holds, and writes nothing where French
+   * holds nothing, whatever the list shows. */
+  Reply saved = Post(path, ada_, TokenOf(edit.body, "save"),
+      "&do=save&title=Potage&summary=&note=");
+  EXPECT_EQ(303, saved.status) << saved.body;
+  EXPECT_EQ("fr", SourceOf(catalog, made));
+  EXPECT_EQ("Potage", Own(catalog, made, "fr", "title"));
+  EXPECT_EQ("", Own(catalog, made, "fr", "note"));
+  EXPECT_EQ("", Own(catalog, made, "fr", "summary"));
+  EXPECT_EQ("A broth", Own(catalog, made, "en", "summary"));
+  EXPECT_EQ("", Own(catalog, made, "en", "title"));
+  EXPECT_TRUE(Has(Get("/admin/content/site.story", ada_).body, ">Potage</td>"));
+  gdefcore_catalog_destroy(catalog);
+}
+
+TEST_F(ContentLanguages, ATypeWithAGroupIsEditedInTheRecordsOwnLanguage) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Define(catalog);
+  Languages(catalog, "en fr");
+  const std::string made = Create(catalog, "site.howto");
+  Save(catalog, made, "fr", {{"title", "Recette"}});
+  const std::string path = "/admin/content/site.howto/" + made;
+  Reply edit = Get(path.c_str(), ada_);
+  EXPECT_TRUE(Has(edit.body, "value=\"Recette\"")) << edit.body;
+  Reply saved = Post(path, ada_, TokenOf(edit.body, "save"), "&do=save&title=Potage");
+  EXPECT_EQ(303, saved.status) << saved.body;
+  EXPECT_EQ("fr", SourceOf(catalog, made));
+  EXPECT_EQ("Potage", Own(catalog, made, "fr", "title"));
+  EXPECT_EQ("", Own(catalog, made, "en", "title"));
+  gdefcore_catalog_destroy(catalog);
+}
+
+TEST_F(ContentLanguages, ANewRecordIsWrittenInTheSitesDefaultLanguage) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Define(catalog);
+  Languages(catalog, "fr en");
+  const std::string path = StartNew(ada_, "site.story");
+  Reply form = Get(path.c_str(), ada_);
+  Reply saved = Post(path, ada_, TokenOf(form.body, "save"), "&do=save&title=Soupe");
+  EXPECT_EQ(303, saved.status) << saved.body;
+  const std::string made = path.substr(path.rfind('/') + 1);
+  EXPECT_EQ("fr", SourceOf(catalog, made));
+  EXPECT_EQ("Soupe", Own(catalog, made, "fr", "title"));
+  gdefcore_catalog_destroy(catalog);
+}
+
+/* A field the person may not read is drawn empty, so saving the form empty
+ * leaves it as it is. */
+TEST_F(ContentLanguages, AFieldThePersonMayNotReadIsNotClearedByAnEmptyInput) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  Define(catalog);
+  const std::string made = Create(catalog, "site.story");
+  Save(catalog, made, "en", {{"title", "Soup"}, {"note", "secret"}});
+  GDEFCORE_Permission see;
+  memset(&see, 0, sizeof see);
+  see.size = sizeof see;
+  see.label = "See story notes";
+  see.label_len = strlen(see.label);
+  see.module_name = "site";
+  see.module_name_len = 4;
+  see.action = "read";
+  see.action_len = 4;
+  see.condition = GDEFCORE_ACCESS_ANY;
+  see.type_name = "site.story";
+  see.type_name_len = 10;
+  see.field = "note";
+  see.field_len = 4;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog, &see));
+  const std::string path = "/admin/content/site.story/" + made;
+  Reply edit = Get(path.c_str(), ada_);
+  EXPECT_FALSE(Has(edit.body, "secret")) << edit.body;
+  Reply saved = Post(path, ada_, TokenOf(edit.body, "save"), "&do=save&title=Broth&note=");
+  EXPECT_EQ(303, saved.status) << saved.body;
+  EXPECT_EQ("Broth", Own(catalog, made, "en", "title"));
+  EXPECT_EQ("secret", Own(catalog, made, "en", "note"));
+  gdefcore_catalog_destroy(catalog);
+}
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
 }

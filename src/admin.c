@@ -38,6 +38,7 @@
 #include <ghoti.io/defiant-core/asset.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/form.h>
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/layout.h>
 #include <ghoti.io/defiant-core/layoutedit.h>
 #include <ghoti.io/defiant-core/layoutwhy.h>
@@ -1355,23 +1356,32 @@ int token_meta(const unsigned char * raw, size_t n, char * form_id,
   return 0;
 }
 
-int sign_b64(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+int sign_b64_in(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * session, size_t session_len, const char * form_id,
-    const char * target, const GDEFCORE_Value * values, size_t nvalues,
-    char ** out) {
+    const char * target, const char * lang, const GDEFCORE_Value * values,
+    size_t nvalues, char ** out) {
   char * token = NULL;
   size_t token_n = 0;
   size_t b64_n = 0;
   GDEFCORE_Result rc = gdefcore_form_sign(catalog, request, keyring, root, root_len,
       session, session_len, form_id, strlen(form_id), target, GDEFCORE_PUBLIC_ID_LEN,
-      "en", 2, values, nvalues, NULL, 0, &token, &token_n);
+      lang, strlen(lang), values, nvalues, NULL, 0, &token, &token_n);
   if (rc != GDEFCORE_OK) {
     return -1;
   }
   *out = b64_encode(alloc, (const unsigned char *)token, token_n, &b64_n);
   gdefcore_text_free(catalog, token);
   return *out == NULL ? -1 : 0;
+}
+
+int sign_b64(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
+    size_t root_len, const char * session, size_t session_len, const char * form_id,
+    const char * target, const GDEFCORE_Value * values, size_t nvalues,
+    char ** out) {
+  return sign_b64_in(alloc, catalog, request, keyring, root, root_len, session,
+      session_len, form_id, target, "en", values, nvalues, out);
 }
 
 int one_value(GDEFCORE_Value * value, const char * field, const char * text,
@@ -1413,6 +1423,32 @@ int field_copy(GDEFCORE_Catalog * catalog, const char * id, const char * field,
   out[lens[0]] = '\0';
   gdefcore_values_free(catalog, texts, lens, count);
   return 0;
+}
+
+/* field_copy() of content the site's people wrote: read in the record's own
+ * source language. */
+static int source_copy(GDEFCORE_Catalog * catalog, const char * id, const char * field,
+    char * out, size_t cap) {
+  char * source = NULL;
+  size_t source_n = 0;
+  char ** texts = NULL;
+  size_t * lens = NULL;
+  size_t count = 0;
+  int rc = -1;
+  if (gdefcore_entity_source_language(catalog, NULL, GDEFCORE_VIEW_CURRENT, id,
+          GDEFCORE_PUBLIC_ID_LEN, &source, &source_n) == GDEFCORE_OK &&
+      source != NULL &&
+      gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT, id, GDEFCORE_PUBLIC_ID_LEN,
+          source, source_n, field, strlen(field), &texts, &lens, &count) == GDEFCORE_OK) {
+    if (count > 0 && texts[0] != NULL && lens[0] + 1 <= cap) {
+      memcpy(out, texts[0], lens[0]);
+      out[lens[0]] = '\0';
+      rc = 0;
+    }
+    gdefcore_values_free(catalog, texts, lens, count);
+  }
+  gdefcore_text_free(catalog, source);
+  return rc;
 }
 
 static int find_front(GDEFCORE_Catalog * catalog, char * id) {
@@ -1868,8 +1904,11 @@ static int post_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog
   char * token = NULL;
   memset(&page, 0, sizeof page);
   page.alloc = alloc;
-  if (gdefcore_entity_create(catalog, "site.post", 9, id, NULL) != GDEFCORE_OK ||
-      gdefcore_form_tree(catalog, "site.post", 9, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2,
+  char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t lang_n = 0;
+  if (gdefcore_language_default(catalog, lang, &lang_n) != GDEFCORE_OK ||
+      gdefcore_entity_create(catalog, "site.post", 9, id, NULL) != GDEFCORE_OK ||
+      gdefcore_form_tree(catalog, "site.post", 9, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_n,
           &form) != GDEFCORE_OK) {
     gdefcore_form_destroy(form);
     return -1;
@@ -1906,8 +1945,8 @@ static int post_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog
     one_value(&values[nvalues], names[nvalues], "", &slots[nvalues], &lens[nvalues]);
     nvalues += 1;
   }
-  if (sign_b64(alloc, catalog, request, keyring, root, root_len, session, session_len,
-          "post", id, values, nvalues, &token) != 0 ||
+  if (sign_b64_in(alloc, catalog, request, keyring, root, root_len, session, session_len,
+          "post", id, lang, values, nvalues, &token) != 0 ||
       page_begin(&page, "Write a post") != 0 ||
       page_str(&page, "<form method=\"post\" action=\"/admin/post\">"
                       "<input type=\"hidden\" name=\"token\" value=\"") != 0 ||
@@ -2422,7 +2461,7 @@ static int undo_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog
     if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
       continue;
     }
-    if (field_copy(catalog, ids[i], "title", title, sizeof title) != 0) {
+    if (source_copy(catalog, ids[i], "title", title, sizeof title) != 0) {
       memcpy(label, "Post", 5);
     } else {
       snprintf(label, sizeof label, "Post %s", title);
@@ -2501,6 +2540,8 @@ static int post_write(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalo
   size_t resigned_n = 0;
   int conflict = 0;
   int wrote = 0;
+  char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t lang_n = 0;
   memset(&page, 0, sizeof page);
   page.alloc = alloc;
   memset(texts, 0, sizeof texts);
@@ -2524,7 +2565,11 @@ static int post_write(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalo
     say(catalog, request, GDEFCORE_MESSAGE_ERROR, "Not saved.");
     return redirect(out, "/admin/post");
   }
-  if (gdefcore_form_tree(catalog, "site.post", 9, NULL, 0, "en", 2, &tree) != GDEFCORE_OK) {
+  /* Only the fields are asked here: the token carries the language the post is
+   * saved in. */
+  if (gdefcore_language_default(catalog, lang, &lang_n) != GDEFCORE_OK ||
+      gdefcore_form_tree(catalog, "site.post", 9, NULL, 0, lang, lang_n, &tree) !=
+          GDEFCORE_OK) {
     wipe(token, sizeof token);
     wipe(raw, sizeof raw);
     return -1;

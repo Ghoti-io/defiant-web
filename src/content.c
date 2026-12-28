@@ -48,6 +48,7 @@
 #include "nav.h"
 
 #include <ghoti.io/defiant-core/access.h>
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/message.h>
 
 #include <stdio.h>
@@ -255,6 +256,35 @@ static int token_ok(struct Ctx * c, const char * body, size_t body_len,
   return ok;
 }
 
+/* The language a form of entity @p id, of type @p type, is filled from and
+ * saved in: the record's source, and for a record with nothing in it yet the
+ * site's default. The system's own types ("core.") are read in `en`, so a new
+ * one is written in it. */
+static int edit_language(struct Ctx * c, const char * type, size_t type_n, const char * id,
+    char out[GDEFCORE_LANGUAGE_TAG_SIZE], size_t * out_n) {
+  char * source = NULL;
+  size_t n = 0;
+  GDEFCORE_Result rc = gdefcore_entity_source_language(c->catalog, NULL,
+      GDEFCORE_VIEW_DRAFT, id, GDEFCORE_PUBLIC_ID_LEN, &source, &n);
+  if (rc != GDEFCORE_OK && rc != GDEFCORE_ERR_INVALID) {
+    return -1;
+  }
+  if (rc == GDEFCORE_OK && source != NULL && n < GDEFCORE_LANGUAGE_TAG_SIZE) {
+    memcpy(out, source, n);
+    out[n] = '\0';
+    *out_n = n;
+    gdefcore_text_free(c->catalog, source);
+    return 0;
+  }
+  gdefcore_text_free(c->catalog, source);
+  if (type_n > 5 && memcmp(type, "core.", 5) == 0) {
+    memcpy(out, "en", 3);
+    *out_n = 2;
+    return 0;
+  }
+  return gdefcore_language_default(c->catalog, out, out_n) == GDEFCORE_OK ? 0 : -1;
+}
+
 /* Sign a form for @p target. The core holds a form to the constraints of the
  * type it is for, and a required field must be among the values a form carries:
  * the token carries each required field empty, as the post form always has. */
@@ -300,8 +330,14 @@ static int sign(struct Ctx * c, const char * form_id, const char * target, char 
       n++;
     }
   }
-  rc = sign_b64(c->alloc, c->catalog, c->request, c->keyring, c->root, c->root_len,
-      c->session, c->session_len, form_id, target, values, n, out);
+  {
+    char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+    size_t lang_n = 0;
+    if (edit_language(c, type, type_n, target, lang, &lang_n) == 0) {
+      rc = sign_b64_in(c->alloc, c->catalog, c->request, c->keyring, c->root, c->root_len,
+          c->session, c->session_len, form_id, target, lang, values, n, out);
+    }
+  }
   for (i = 0; i < n; i++) {
     gdefcore_text_free(c->catalog, names[i]);
   }
@@ -413,7 +449,7 @@ static int cell(struct Ctx * c, struct Page * page, const char * id, const char 
   int locked = 0;
   size_t n;
   int rc = 0;
-  if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2,
+  if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0,
           field, strlen(field), &texts, &lens, &count, &locked, NULL) != GDEFCORE_OK) {
     return 0;
   }
@@ -482,8 +518,6 @@ static int list_page(struct Ctx * c, const char * type, unsigned long page_no,
   query.size = sizeof query;
   query.type_name = type;
   query.type_name_len = strlen(type);
-  query.lang = "en";
-  query.lang_len = 2;
   query.offset = (uint64_t)(page_no - 1) * CONTENT_PAGE_SIZE;
   query.limit = CONTENT_PAGE_SIZE;
   if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &count, &total) !=
@@ -733,7 +767,7 @@ static void label_of(struct Ctx * c, const char * type, const char * id, char * 
     size_t * lens = NULL;
     size_t count = 0;
     int locked = 0;
-    if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2,
+    if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, NULL, 0,
             names[k], strlen(names[k]), &texts, &lens, &count, &locked, NULL) == GDEFCORE_OK) {
       if (count > 0 && texts[0] != NULL && lens[0] > 0) {
         size_t n = lens[0] < cap - 1 ? lens[0] : cap - 1;
@@ -802,8 +836,6 @@ static void refs_load(struct Ctx * c, struct Refs * r) {
     query.size = sizeof query;
     query.type_name = type;
     query.type_name_len = lens[t];
-    query.lang = "en";
-    query.lang_len = 2;
     query.limit = 40;
     if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &nids, &total) !=
         GDEFCORE_OK) {
@@ -1446,6 +1478,8 @@ static int edit_page(struct Ctx * c, const char * type, int kind, const char * i
   int may_update = 1;
   GDEFCORE_Result rc;
   int ret = -1;
+  char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t lang_n = 0;
   memset(&page, 0, sizeof page);
   memset(&src, 0, sizeof src);
   memset(&schema, 0, sizeof schema);
@@ -1455,15 +1489,21 @@ static int edit_page(struct Ctx * c, const char * type, int kind, const char * i
     if (!may_update && !allowed(c, GDEFCORE_ACTION_DELETE, type, id)) {
       return unknown_admin("GET", out);
     }
+    if (edit_language(c, type, strlen(type), id, lang, &lang_n) != 0) {
+      return -1;
+    }
     rc = may_update ? gdefcore_form_tree_for(c->catalog, c->request, id,
-                          GDEFCORE_PUBLIC_ID_LEN, "en", 2, &form)
+                          GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, &form)
                     : GDEFCORE_OK;
   } else {
     if (!may_create(c, type)) {
       return unknown_admin("GET", out);
     }
+    if (edit_language(c, type, strlen(type), id, lang, &lang_n) != 0) {
+      return -1;
+    }
     rc = gdefcore_form_tree(c->catalog, type, strlen(type), id, GDEFCORE_PUBLIC_ID_LEN,
-        "en", 2, &form);
+        lang, lang_n, &form);
   }
   if (rc == GDEFCORE_ERR_INVALID) {
     return unknown_admin("GET", out);
@@ -1482,7 +1522,7 @@ static int edit_page(struct Ctx * c, const char * type, int kind, const char * i
     } else if (tree_path(&schema)) {
       if (stored) {
         if (gdefcore_entity_tree(c->catalog, NULL, GDEFCORE_VIEW_DRAFT, id,
-                GDEFCORE_PUBLIC_ID_LEN, "en", 2, &tree) != GDEFCORE_OK) {
+                GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, &tree) != GDEFCORE_OK) {
           tree = NULL;
         }
       }
@@ -1850,15 +1890,19 @@ static void attribute_flat(struct Ctx * c, const struct Flat * fl, const char * 
   }
 }
 
-/* Whether the entity holds a value for the field now. */
-static int held(struct Ctx * c, const char * id, const char * field) {
+/* Whether the record holds a value for the field, in the language its form was
+ * filled from: that language's own content, in the draft, and no fallback. A
+ * field the person may not read was drawn empty, so it counts as holding
+ * nothing. */
+static int held(struct Ctx * c, const char * type, const char * id, const char * lang,
+    size_t lang_n, const char * field) {
   char ** texts = NULL;
   size_t * lens = NULL;
   size_t count = 0;
-  int locked = 0;
   int yes = 0;
-  if (gdefcore_access_read(c->catalog, c->request, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, field,
-          strlen(field), &texts, &lens, &count, &locked, NULL) == GDEFCORE_OK) {
+  if (field_readable(c, type, id, 1, field, strlen(field)) &&
+      gdefcore_entity_values(c->catalog, NULL, GDEFCORE_VIEW_DRAFT, id, GDEFCORE_PUBLIC_ID_LEN,
+          lang, lang_n, field, strlen(field), &texts, &lens, &count) == GDEFCORE_OK) {
     yes = count > 0;
     gdefcore_values_free(c->catalog, texts, lens, count);
   }
@@ -1868,8 +1912,8 @@ static int held(struct Ctx * c, const char * id, const char * field) {
 /* Collect what was typed for the root fields. Returns 0, or -1 when a value is
  * longer than a form may carry. */
 static int collect_flat(struct Ctx * c, const struct Schema * s, const char * type,
-    const char * id, int stored, int as_tree, const char * body, size_t body_len,
-    struct Flat * fl, struct Errs * errs) {
+    const char * id, int stored, int as_tree, const char * lang, size_t lang_n,
+    const char * body, size_t body_len, struct Flat * fl, struct Errs * errs) {
   size_t j;
   int rc = 0;
   for (j = 0; j < s->n; j++) {
@@ -1917,7 +1961,7 @@ static int collect_flat(struct Ctx * c, const struct Schema * s, const char * ty
       /* Nothing typed. A field that holds nothing stays as it is. One that
        * held a value is cleared: a many field by no values, a single one by an
        * empty text (the core's rule). A required field is refused before this. */
-      if (as_tree || !stored || !held(c, id, fl->names[slot])) {
+      if (as_tree || !stored || !held(c, type, id, lang, lang_n, fl->names[slot])) {
         continue;
       }
       if (!f->many && (f->type == GDEFSTOR_FIELD_TEXT || f->type == 0)) {
@@ -2109,6 +2153,8 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
   int risk = 0;
   GDEFCORE_Result r;
   int as_tree;
+  char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t lang_n = 0;
   memset(&schema, 0, sizeof schema);
   memset(&again, 0, sizeof again);
   memset(&vc, 0, sizeof vc);
@@ -2146,7 +2192,11 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
   if (fl == NULL) {
     goto done;
   }
-  if (collect_flat(c, &schema, type, id, stored, as_tree, body, body_len, fl, &again.errs) != 0) {
+  if (edit_language(c, type, strlen(type), id, lang, &lang_n) != 0) {
+    goto done;
+  }
+  if (collect_flat(c, &schema, type, id, stored, as_tree, lang, lang_n, body, body_len, fl,
+          &again.errs) != 0) {
     goto again_invalid;
   }
   if (again.errs.n == 0) {
@@ -2166,7 +2216,7 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
     if (as_tree) {
       if (stored &&
           gdefcore_entity_tree(c->catalog, NULL, GDEFCORE_VIEW_DRAFT, id, GDEFCORE_PUBLIC_ID_LEN,
-              "en", 2, &ot) != GDEFCORE_OK) {
+              lang, lang_n, &ot) != GDEFCORE_OK) {
         goto done;
       }
       if (gdefcore_tree_create(c->catalog, &nt) != GDEFCORE_OK) {
@@ -2175,9 +2225,9 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
       if (build_fields(&vc, GDEFCORE_TREE_ROOT, "", nt, 0, ot) != 0) {
         goto again_invalid;
       }
-      r = gdefcore_tree_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, nt);
+      r = gdefcore_tree_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, nt);
     } else {
-      r = gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, fl->values, fl->n);
+      r = gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, lang, lang_n, fl->values, fl->n);
     }
     if (r != GDEFCORE_OK) {
       if (r == GDEFCORE_ERR_OOM) {
