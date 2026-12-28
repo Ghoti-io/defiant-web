@@ -171,10 +171,10 @@ plant admin-names-by-the-published-view src/admin.c testTpladmin TplAdmin.AnUnpu
       id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, field, strlen(field), &texts, &lens,
       &count);'
 
-# The same plant, seen from the post list: a post that is only a draft has no
+# The same plant, seen from the post list: a post that is not published has no
 # title in the editor's undo page.
 PLANT_NEED_TEXT='Post Held Back'
-plant admin-names-posts-by-the-published-view src/admin.c testEdge Edge.AdminNamesAnUnpublishedPostAndOffersNoUndoOfADraft \
+plant admin-names-posts-by-the-published-view src/admin.c testEdge Edge.AdminNamesAnUnpublishedPost \
   '  GDEFCORE_Result rc = gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_CURRENT,
       id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, field, strlen(field), &texts, &lens,
       &count);' \

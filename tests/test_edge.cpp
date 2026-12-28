@@ -1552,11 +1552,10 @@ TEST_F(Edge, AdminUndo) {
 }
 
 /* The admin pages name a post by the revision it currently is, published or
- * not: a post that was saved and then unpublished has a title in the undo
- * list, and the public front page does not show it. A post that exists only
- * as a draft has no revision to undo (a draft is never one, story S6b), so the
- * undo list does not offer it. */
-TEST_F(Edge, AdminNamesAnUnpublishedPostAndOffersNoUndoOfADraft) {
+ * not: a post that was saved and then unpublished, and one saved and never
+ * published, each have a revision and a title in the undo list, and the public
+ * front page shows neither. */
+TEST_F(Edge, AdminNamesAnUnpublishedPost) {
   char id[GDEFCORE_PUBLIC_ID_LEN + 1];
   char post[GDEFCORE_PUBLIC_ID_LEN + 1];
   char draft[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -1581,7 +1580,7 @@ TEST_F(Edge, AdminNamesAnUnpublishedPostAndOffersNoUndoOfADraft) {
     ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, post, GDEFCORE_PUBLIC_ID_LEN));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
     gdefcore_changeset_destroy(cs);
-    OneValue(&values[0], "title", "Only A Draft", &slots[0], &lens[0]);
+    OneValue(&values[0], "title", "Never Out", &slots[0], &lens[0]);
     OneValue(&values[1], "body", "never published", &slots[1], &lens[1]);
     ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog, "site.post", 9, draft, NULL));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
@@ -1593,10 +1592,10 @@ TEST_F(Edge, AdminNamesAnUnpublishedPostAndOffersNoUndoOfADraft) {
   gdefcore_catalog_destroy(catalog);
   std::string front = Visit("/");
   EXPECT_FALSE(Has(front, "Held Back"));
-  EXPECT_FALSE(Has(front, "Only A Draft"));
+  EXPECT_FALSE(Has(front, "Never Out"));
   std::string undo = Get("/admin/undo", cookie).body;
   EXPECT_TRUE(Has(undo, "Post Held Back"));
-  EXPECT_FALSE(Has(undo, "Only A Draft"));
+  EXPECT_TRUE(Has(undo, "Post Never Out"));
 }
 
 TEST_F(Edge, AdminRedirects) {
