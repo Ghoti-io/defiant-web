@@ -145,6 +145,16 @@ class Close : public Edge {
     GDEFCORE_Field trip[5] = {Field("title", 1), Field("place", 0, 0, GDEFSTOR_FIELD_REFERENCE),
         Field("tags", 0, 1), Field("stops", 0, 1, GDEFSTOR_FIELD_GROUP),
         Field("photo", 0, 0, GDEFSTOR_FIELD_REFERENCE)};
+    static const char * const places[] = {kPlace};
+    static const size_t places_len[] = {strlen(kPlace)};
+    static const char * const files[] = {GDEFCORE_UPLOAD_TYPE};
+    static const size_t files_len[] = {strlen(GDEFCORE_UPLOAD_TYPE)};
+    trip[1].targets = places;
+    trip[1].target_lens = places_len;
+    trip[1].target_count = 1;
+    trip[4].targets = files;
+    trip[4].target_lens = files_len;
+    trip[4].target_count = 1;
     trip[3].children = stop;
     trip[3].child_count = 2;
     ASSERT_EQ(GDEFCORE_OK,

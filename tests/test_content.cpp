@@ -508,6 +508,17 @@ const char kInvoice[] = "site.invoice";
 const char kOrder[] = "site.order";
 const char kPrivate[] = "site.diary";
 
+const char * const kRecipeTarget[] = {"site.recipe"};
+const size_t kRecipeTargetLen[] = {11};
+
+/* @p f as a reference that names a recipe. */
+GDEFCORE_Field ToRecipe(GDEFCORE_Field f) {
+  f.targets = kRecipeTarget;
+  f.target_lens = kRecipeTargetLen;
+  f.target_count = 1;
+  return f;
+}
+
 /* The value of the first control of this name on a page. */
 std::string ValueOf(const std::string & page, const std::string & name) {
   const std::string key = "name=\"" + name + "\"";
@@ -555,7 +566,8 @@ class ContentFields : public ContentAdmin {
     GDEFCORE_Field invoice[8] = {Field("title", 1, 0, 0), Typed("qty", GDEFSTOR_FIELD_INTEGER),
         Typed("price", GDEFSTOR_FIELD_DECIMAL), Typed("paid", GDEFSTOR_FIELD_BOOLEAN),
         Typed("due", GDEFSTOR_FIELD_DATE), Typed("at", GDEFSTOR_FIELD_DATETIME),
-        Typed("customer", GDEFSTOR_FIELD_REFERENCE), Typed("ratio", GDEFSTOR_FIELD_FLOAT)};
+        ToRecipe(Typed("customer", GDEFSTOR_FIELD_REFERENCE)),
+        Typed("ratio", GDEFSTOR_FIELD_FLOAT)};
     invoice[1].has_range = 1;
     invoice[1].range_min = 1;
     invoice[1].range_max = 100;
@@ -610,9 +622,55 @@ TEST_F(ContentFields, EveryFieldTypeHasTheControlItNeeds) {
   EXPECT_TRUE(Has(form.body, "<select name=\"paid\">"));
   EXPECT_TRUE(Has(form.body, "name=\"due\" type=\"date\""));
   EXPECT_TRUE(Has(form.body, "name=\"at\" type=\"text\" placeholder=\"2026-11-12T09:30:00Z\""));
-  EXPECT_TRUE(Has(form.body, "name=\"customer\" type=\"text\" list=\"content-refs\""));
+  EXPECT_TRUE(Has(form.body, "name=\"customer\" type=\"text\" list=\"content-refs-1\""))
+      << form.body;
   EXPECT_TRUE(Has(form.body, "name=\"ratio\" type=\"text\" inputmode=\"decimal\""));
-  EXPECT_TRUE(Has(form.body, "<datalist id=\"content-refs\">"));
+  EXPECT_TRUE(Has(form.body, "<datalist id=\"content-refs-1\">"));
+  EXPECT_FALSE(Has(form.body, "<datalist id=\"content-refs\">")) << "no field names every type";
+}
+
+TEST_F(ContentFields, AReferenceOffersAndAcceptsOnlyItsTargetTypes) {
+  OpenTyped();
+  const std::string recipe = Make(ada_, "Soup");
+  const std::string rid = recipe.substr(recipe.rfind('/') + 1);
+  GDEFCORE_Catalog * catalog = Catalog();
+  static const char * const both[] = {"site.invoice", "site.recipe"};
+  static const size_t both_len[] = {12, 11};
+  static const char * const bills[] = {"site.invoice"};
+  static const size_t bills_len[] = {12};
+  GDEFCORE_Field card[5] = {Field("title", 1, 0, 0), ToRecipe(Typed("dish", GDEFSTOR_FIELD_REFERENCE)),
+      Typed("either", GDEFSTOR_FIELD_REFERENCE), Typed("bill", GDEFSTOR_FIELD_REFERENCE),
+      ToRecipe(Typed("side", GDEFSTOR_FIELD_REFERENCE))};
+  card[2].targets = both;
+  card[2].target_lens = both_len;
+  card[2].target_count = 2;
+  card[3].targets = bills;
+  card[3].target_lens = bills_len;
+  card[3].target_count = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, "site.card", 9, GDEFCORE_TYPE_CONTENT, card, 5));
+  for (const char * action : {"create", "read", "update", "delete"}) {
+    Allow(catalog, "site.card", action, {"admin"});
+  }
+  gdefcore_catalog_destroy(catalog);
+
+  const std::string path = StartNew(ada_, "site.card");
+  Reply form = Get(path.c_str(), ada_);
+  /* One datalist to each distinct list, shared by the fields that have it. */
+  EXPECT_TRUE(Has(form.body, "name=\"dish\" type=\"text\" list=\"content-refs-1\"")) << form.body;
+  EXPECT_TRUE(Has(form.body, "name=\"either\" type=\"text\" list=\"content-refs-2\""));
+  EXPECT_TRUE(Has(form.body, "name=\"bill\" type=\"text\" list=\"content-refs-3\""));
+  EXPECT_TRUE(Has(form.body, "name=\"side\" type=\"text\" list=\"content-refs-1\""));
+  EXPECT_EQ(3u, CountOf(form.body, "<datalist "));
+  /* The recipe is offered by the two lists that name recipes, and not by the
+   * list of invoices. */
+  EXPECT_EQ(2u, CountOf(form.body, "value=\"" + rid + "\" label=")) << form.body;
+  Reply typed = Post(path, ada_, TokenOf(form.body, "save"), "&do=save&title=A&bill=" + rid);
+  EXPECT_EQ(200, typed.status) << typed.body;
+  EXPECT_TRUE(Has(typed.body, "must be the id of one of the entities offered"));
+  Reply ok = Post(path, ada_, TokenOf(Get(path.c_str(), ada_).body, "save"),
+      "&do=save&title=A&dish=" + rid + "&either=" + rid);
+  EXPECT_EQ(303, ok.status) << ok.body;
 }
 
 TEST_F(ContentFields, AValueOfTheWrongKindIsToldBesideItsFieldAndWhatWasTypedComesBack) {
@@ -1051,6 +1109,11 @@ TEST_F(ContentLanguages, AReferenceIsLabelledInTheSitesDefault) {
   Define(catalog);
   GDEFCORE_Field pick[2] = {Field("title", 1, 0, 80), Field("story", 0, 0, 0)};
   pick[1].type = GDEFSTOR_FIELD_REFERENCE;
+  static const char * const stories[] = {"site.story"};
+  static const size_t stories_len[] = {10};
+  pick[1].targets = stories;
+  pick[1].target_lens = stories_len;
+  pick[1].target_count = 1;
   ASSERT_EQ(GDEFCORE_OK,
       gdefcore_type_define(catalog, "site.pick", 9, GDEFCORE_TYPE_CONTENT, pick, 2));
   for (const char * action : {"create", "read", "update", "delete"}) {

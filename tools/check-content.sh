@@ -130,16 +130,28 @@ plant typed-value-not-checked src/content.c testContent ContentFields.AValueOfTh
 # A reference is accepted when the person could not have chosen it.
 PLANT_NEED_TEXT='typed.status'
 plant reference-readability-not-checked src/content.c testContent ContentFields.ACustomerOnlyTheEditorMaySeeIsNotOfferedAndNotAccepted \
-  '        ok = allowed(c, GDEFCORE_ACTION_READ, type, canon);' \
-  '        ok = 1;'
+  '        ok = list_names(list, type) && allowed(c, GDEFCORE_ACTION_READ, type, canon);' \
+  '        ok = list_names(list, type);'
 
 # The entities a reference offers are listed without the access filter.
 PLANT_NEED_TEXT='not offered'
 plant references-offered-unfiltered src/content.c testContent ContentFields.ACustomerOnlyTheEditorMaySeeIsNotOfferedAndNotAccepted \
-  '    if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &nids, &total) !=
-        GDEFCORE_OK) {' \
-  '    if (((void)query, (void)total, gdefcore_entity_ids(c->catalog, type, lens[t], &ids, &nids)) !=
-        GDEFCORE_OK) {'
+  '  if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &nids, &total) !=
+      GDEFCORE_OK) {' \
+  '  if (((void)query, (void)total, gdefcore_entity_ids(c->catalog, type, strlen(type), &ids, &nids)) !=
+      GDEFCORE_OK) {'
+
+# An id of a type the field does not name is accepted.
+PLANT_NEED_TEXT='typed.status'
+plant reference-of-any-type-accepted src/content.c testContent ContentFields.AReferenceOffersAndAcceptsOnlyItsTargetTypes \
+  '        ok = list_names(list, type) && allowed(c, GDEFCORE_ACTION_READ, type, canon);' \
+  '        ok = allowed(c, GDEFCORE_ACTION_READ, type, canon);'
+
+# A field with a target list is offered every type.
+PLANT_NEED_TEXT='CountOf(form.body'
+plant datalist-offers-every-type src/content.c testContent ContentFields.AReferenceOffersAndAcceptsOnlyItsTargetTypes \
+  '  if (list != NULL) {' \
+  '  if ((void)list, 0) {'
 
 # Adding rows writes what was typed.
 PLANT_NEED_TEXT='more.status'

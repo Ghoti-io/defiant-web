@@ -90,6 +90,11 @@ class Uploads : public Edge {
     album[1].name = "cover";
     album[1].name_len = 5;
     album[1].type = GDEFSTOR_FIELD_REFERENCE;
+    static const char * const files[] = {GDEFCORE_UPLOAD_TYPE};
+    static const size_t files_len[] = {strlen(GDEFCORE_UPLOAD_TYPE)};
+    album[1].targets = files;
+    album[1].target_lens = files_len;
+    album[1].target_count = 1;
     EXPECT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.album", 10, GDEFCORE_TYPE_CONTENT, album, 2));
     for (const char * action : {"create", "read", "update", "delete"}) {
       const std::string label = std::string(action) + " site.album";
@@ -267,6 +272,11 @@ TEST_F(Uploads, AFileOnlyATranslationsListNamesIsGivenToWhoMayReadIt) {
   pack[1].name = "sheets";
   pack[1].name_len = 6;
   pack[1].type = GDEFSTOR_FIELD_REFERENCE;
+  static const char * const files[] = {GDEFCORE_UPLOAD_TYPE};
+  static const size_t files_len[] = {strlen(GDEFCORE_UPLOAD_TYPE)};
+  pack[1].targets = files;
+  pack[1].target_lens = files_len;
+  pack[1].target_count = 1;
   pack[1].many = 1;
   pack[1].per_language = 1;
   ASSERT_EQ(GDEFCORE_OK,

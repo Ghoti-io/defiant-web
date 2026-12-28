@@ -678,16 +678,65 @@ fail:
 #define REFS_MAX 150
 #define VALUE_SLOTS 32
 
+/* The types a reference field may name. A name too long to show is left out:
+ * no entity of such a type is offered or accepted. */
+struct TargetList {
+  size_t n;
+  char type[GDEFSTOR_FIELD_MAX_TARGETS][CONTENT_TYPE_MAX + 1];
+};
+
 struct Schema {
   GDEFCORE_FieldInfo * f;
   size_t n;
   int has_group;
   int has_personal;
+  struct TargetList * lists; /* the distinct lists of the type's fields */
+  size_t nlists;
+  size_t list_of[SCHEMA_MAX]; /* 1 + the field's index in lists; 0: any type */
 };
 
 static void schema_free(struct Schema * s) {
   free(s->f);
+  free(s->lists);
   memset(s, 0, sizeof *s);
+}
+
+/* Field @p i's target list, shared with any field that has the same one. */
+static int schema_targets(struct Ctx * c, const char * type, size_t i, struct Schema * s) {
+  struct TargetList list;
+  size_t k;
+  if (s->f[i].type != GDEFSTOR_FIELD_REFERENCE || s->f[i].target_count == 0) {
+    return 0;
+  }
+  memset(&list, 0, sizeof list);
+  for (k = 0; k < s->f[i].target_count && k < GDEFSTOR_FIELD_MAX_TARGETS; k++) {
+    char * name = NULL;
+    size_t len = 0;
+    if (gdefcore_type_tree_field_target(c->catalog, type, strlen(type), i, k, &name, &len) !=
+        GDEFCORE_OK) {
+      return -1;
+    }
+    if (len <= CONTENT_TYPE_MAX) {
+      memcpy(list.type[list.n++], name, len);
+    }
+    gdefcore_text_free(c->catalog, name);
+  }
+  for (k = 0; k < s->nlists; k++) {
+    if (memcmp(&s->lists[k], &list, sizeof list) == 0) {
+      break;
+    }
+  }
+  if (k == s->nlists) {
+    struct TargetList * more =
+        (struct TargetList *)realloc(s->lists, (s->nlists + 1) * sizeof *more);
+    if (more == NULL) {
+      return -1;
+    }
+    s->lists = more;
+    memcpy(&s->lists[s->nlists++], &list, sizeof list);
+  }
+  s->list_of[i] = k + 1;
+  return 0;
 }
 
 static int schema_load(struct Ctx * c, const char * type, struct Schema * s) {
@@ -705,7 +754,8 @@ static int schema_load(struct Ctx * c, const char * type, struct Schema * s) {
   for (i = 0; i < n; i++) {
     s->f[i].size = sizeof s->f[i];
     if (gdefcore_type_tree_field(c->catalog, type, strlen(type), i, &s->f[i]) !=
-        GDEFCORE_OK) {
+            GDEFCORE_OK ||
+        schema_targets(c, type, i, s) != 0) {
       schema_free(s);
       return -1;
     }
@@ -787,7 +837,6 @@ struct Redraw {
 /* ---- the entities a reference may name -------------------------------- */
 
 struct Refs {
-  int loaded;
   size_t n;
   char id[REFS_MAX][GDEFCORE_PUBLIC_ID_LEN + 1];
   char label[REFS_MAX][CONTENT_CELL_MAX + 1];
@@ -840,57 +889,74 @@ static void ref_label(char * out, size_t cap, const char * type, const char * na
   out[tn + 2 + nn] = '\0';
 }
 
-/* The entities the person may see, of every content type, with a name to know
- * each by: what a reference field offers. A reference may name any entity, so
- * the list is of all the types the person can read. It is bounded; an id typed
- * in is checked when the form is saved. */
-static void refs_load(struct Ctx * c, struct Refs * r) {
+/* Add the entities of one type the person may see. */
+static void refs_add(struct Ctx * c, const char * type, struct Refs * r) {
+  GDEFCORE_Access_List query;
+  char ** ids = NULL;
+  size_t nids = 0;
+  uint64_t total = 0;
+  size_t i;
+  memset(&query, 0, sizeof query);
+  query.size = sizeof query;
+  query.type_name = type;
+  query.type_name_len = strlen(type);
+  query.limit = 40;
+  if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &nids, &total) !=
+      GDEFCORE_OK) {
+    return;
+  }
+  for (i = 0; i < nids && r->n < REFS_MAX; i++) {
+    char text[CONTENT_CELL_MAX + 1];
+    if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
+      continue;
+    }
+    label_of(c, type, ids[i], text, sizeof text);
+    memcpy(r->id[r->n], ids[i], GDEFCORE_PUBLIC_ID_LEN + 1);
+    ref_label(r->label[r->n], sizeof r->label[r->n], type, text[0] != '\0' ? text : ids[i]);
+    r->n++;
+  }
+  gdefcore_ids_free(c->catalog, ids, nids);
+}
+
+/* The entities the person may see, with a name to know each by: what a
+ * reference field offers. Of the field's target types; a field with no list
+ * (@p list NULL) may name any entity, so it offers every content type. It is
+ * bounded; an id typed in is checked when the form is saved. */
+static void refs_load(struct Ctx * c, const struct TargetList * list, struct Refs * r) {
   char ** names = NULL;
   size_t * lens = NULL;
   size_t count = 0;
   size_t t;
-  if (r->loaded) {
+  r->n = 0;
+  if (list != NULL) {
+    for (t = 0; t < list->n && r->n < REFS_MAX; t++) {
+      refs_add(c, list->type[t], r);
+    }
     return;
   }
-  r->loaded = 1;
   if (gdefcore_type_names(c->catalog, GDEFCORE_TYPE_CONTENT, &names, &lens, &count) !=
       GDEFCORE_OK) {
     return;
   }
   for (t = 0; t < count && r->n < REFS_MAX; t++) {
-    GDEFCORE_Access_List query;
-    char ** ids = NULL;
-    size_t nids = 0;
-    uint64_t total = 0;
-    size_t i;
     char type[CONTENT_TYPE_MAX + 1];
     if (lens[t] > CONTENT_TYPE_MAX) {
       continue;
     }
     memcpy(type, names[t], lens[t]);
     type[lens[t]] = '\0';
-    memset(&query, 0, sizeof query);
-    query.size = sizeof query;
-    query.type_name = type;
-    query.type_name_len = lens[t];
-    query.limit = 40;
-    if (gdefcore_access_list_page(c->catalog, c->request, &query, &ids, &nids, &total) !=
-        GDEFCORE_OK) {
-      continue;
-    }
-    for (i = 0; i < nids && r->n < REFS_MAX; i++) {
-      char text[CONTENT_CELL_MAX + 1];
-      if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
-        continue;
-      }
-      label_of(c, type, ids[i], text, sizeof text);
-      memcpy(r->id[r->n], ids[i], GDEFCORE_PUBLIC_ID_LEN + 1);
-      ref_label(r->label[r->n], sizeof r->label[r->n], type, text[0] != '\0' ? text : ids[i]);
-      r->n++;
-    }
-    gdefcore_ids_free(c->catalog, ids, nids);
+    refs_add(c, type, r);
   }
   gdefcore_values_free(c->catalog, names, lens, count);
+}
+
+/* The id of the datalist offering list @p list (0: any type). */
+static void refs_id(size_t list, char * out, size_t cap) {
+  if (list == 0) {
+    snprintf(out, cap, "content-refs");
+  } else {
+    snprintf(out, cap, "content-refs-%zu", list);
+  }
 }
 
 /* ---- where a value is read from ---------------------------------------- */
@@ -1092,7 +1158,8 @@ struct Draw {
   struct Ctx * c;
   struct Page * page;
   const struct Redraw * again;
-  struct Refs refs;
+  const struct Schema * s;
+  unsigned char used[SCHEMA_MAX + 1]; /* the datalists the controls name */
   const struct Src * src;
   const GDEFCORE_Form * form;  /* constraints of the root fields */
 };
@@ -1174,12 +1241,17 @@ static int draw_control(struct Draw * d, const GDEFCORE_FieldInfo * f, const cha
       return -1;
     }
     break;
-  case GDEFSTOR_FIELD_REFERENCE:
-    refs_load(d->c, &d->refs);
-    if (page_str(p, " type=\"text\" list=\"content-refs\" autocomplete=\"off\"") != 0) {
+  case GDEFSTOR_FIELD_REFERENCE: {
+    size_t list = d->s->list_of[f - d->s->f];
+    char id[48];
+    d->used[list] = 1;
+    refs_id(list, id, sizeof id);
+    if (page_str(p, " type=\"text\"") != 0 || d_attr(d, "list", id) != 0 ||
+        page_str(p, " autocomplete=\"off\"") != 0) {
       return -1;
     }
     break;
+  }
   default:
     if (k->max_len > 0 && d_num_attr(d, "maxlength", (long long)k->max_len) != 0) {
       return -1;
@@ -1404,6 +1476,45 @@ static int field_readable(struct Ctx * c, const char * type, const char * id, in
 static int shown(struct Ctx * c, const char * type, const char * id, int stored,
     const GDEFCORE_FieldInfo * f, int by_tree);
 
+/* One datalist for each list the controls name. */
+static int draw_datalists(struct Draw * d) {
+  struct Page * page = d->page;
+  struct Refs * r = NULL;
+  size_t list;
+  int rc = -1;
+  for (list = 0; list <= d->s->nlists; list++) {
+    char id[48];
+    size_t i;
+    if (!d->used[list]) {
+      continue;
+    }
+    if (r == NULL && (r = (struct Refs *)malloc(sizeof *r)) == NULL) {
+      return -1;
+    }
+    refs_load(d->c, list == 0 ? NULL : &d->s->lists[list - 1], r);
+    refs_id(list, id, sizeof id);
+    if (page_str(page, "<datalist") != 0 || d_attr(d, "id", id) != 0 || page_str(page, ">") != 0) {
+      goto out;
+    }
+    for (i = 0; i < r->n; i++) {
+      if (page_str(page, "<option value=\"") != 0 ||
+          page_esc(page, r->id[i], strlen(r->id[i])) != 0 ||
+          page_str(page, "\" label=\"") != 0 ||
+          page_esc(page, r->label[i], strlen(r->label[i])) != 0 ||
+          page_str(page, "\"></option>") != 0) {
+        goto out;
+      }
+    }
+    if (page_str(page, "</datalist>") != 0) {
+      goto out;
+    }
+  }
+  rc = 0;
+out:
+  free(r);
+  return rc;
+}
+
 static int draw_form(struct Ctx * c, struct Page * page, const char * type, int kind,
     const char * id, int stored, const struct Schema * s, const struct Src * src,
     const GDEFCORE_Form * form, const struct Redraw * again, int notice) {
@@ -1414,6 +1525,7 @@ static int draw_form(struct Ctx * c, struct Page * page, const char * type, int 
   d.c = c;
   d.page = page;
   d.again = again;
+  d.s = s;
   d.src = src;
   d.form = form;
   if (page_notice_text(page, notice, c->reason) != 0 ||
@@ -1452,23 +1564,8 @@ static int draw_form(struct Ctx * c, struct Page * page, const char * type, int 
       goto out;
     }
   }
-  if (d.refs.loaded) {
-    size_t i;
-    if (page_str(page, "<datalist id=\"content-refs\">") != 0) {
-      goto out;
-    }
-    for (i = 0; i < d.refs.n; i++) {
-      if (page_str(page, "<option value=\"") != 0 ||
-          page_esc(page, d.refs.id[i], strlen(d.refs.id[i])) != 0 ||
-          page_str(page, "\" label=\"") != 0 ||
-          page_esc(page, d.refs.label[i], strlen(d.refs.label[i])) != 0 ||
-          page_str(page, "\"></option>") != 0) {
-        goto out;
-      }
-    }
-    if (page_str(page, "</datalist>") != 0) {
-      goto out;
-    }
+  if (draw_datalists(&d) != 0) {
+    goto out;
   }
   if (kind == GDEFCORE_TYPE_CONFIG &&
       page_str(page, "<p><label>This is configuration. To change it, type the type's "
@@ -1620,12 +1717,27 @@ static int digits_at(const char * s, size_t n, size_t at, size_t count) {
   return at + count <= n && all_digits(s + at, count);
 }
 
+/* Whether a field with target list @p list may name an entity of @p type. */
+static int list_names(const struct TargetList * list, const char * type) {
+  size_t k;
+  if (list == NULL) {
+    return 1;
+  }
+  for (k = 0; k < list->n; k++) {
+    if (strcmp(list->type[k], type) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* The message for a value that is not of its field's type, or NULL when it is
  * (the core asks again when it is saved, and is the authority). A reference is
- * also checked to be one the person may read: an id typed in that they could
- * not have chosen is refused, whatever it names. */
-static const char * typed_msg(struct Ctx * c, const GDEFCORE_FieldInfo * f, const char * t,
-    size_t n) {
+ * also checked to be one the person may read, of a type the field names
+ * (@p list NULL: any): an id typed in that they could not have chosen is
+ * refused, whatever it names. */
+static const char * typed_msg(struct Ctx * c, const GDEFCORE_FieldInfo * f,
+    const struct TargetList * list, const char * t, size_t n) {
   size_t i = 0;
   switch (f->type) {
   case GDEFSTOR_FIELD_INTEGER:
@@ -1704,7 +1816,7 @@ static const char * typed_msg(struct Ctx * c, const GDEFCORE_FieldInfo * f, cons
       if (got_n <= CONTENT_TYPE_MAX) {
         memcpy(type, got, got_n);
         type[got_n] = '\0';
-        ok = allowed(c, GDEFCORE_ACTION_READ, type, canon);
+        ok = list_names(list, type) && allowed(c, GDEFCORE_ACTION_READ, type, canon);
       }
       gdefcore_text_free(c->catalog, got);
     }
@@ -1851,7 +1963,9 @@ static void validate_fields(const struct Vctx * v, size_t parent, const char * p
         break;
       }
       if (got_n > 0) {
-        const char * msg = typed_msg(v->c, f, got, got_n);
+        size_t list = v->s->list_of[f - v->s->f];
+        const char * msg = typed_msg(v->c, f, list == 0 ? NULL : &v->s->lists[list - 1], got,
+            got_n);
         given++;
         if (msg != NULL) {
           err_add(v->errs, cname, msg);

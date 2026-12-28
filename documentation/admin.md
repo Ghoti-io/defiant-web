@@ -51,6 +51,11 @@ fields each type declares, so a type defined at any time has them. A type is
 shown only to someone who may create, update or delete some entry of it; to
 anyone else it does not exist.
 
+A reference field offers, by name, the entries of its target types that the
+person may read, and refuses an id of any other. A field that declares no
+target (a personal field's subject, for one) offers every kind of content. The
+list offered is bounded, and an id typed in is checked when the form is saved.
+
 Nothing here chooses a visitor's language: pages show the site's default. A
 list, a reference's label and the Files page show each value in that default
 language (the first tag of `core.languages`, `en` until changed), falling back
