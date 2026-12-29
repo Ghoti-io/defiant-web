@@ -518,7 +518,6 @@ TEST_F(AdminArea, AGrantMadeAfterSignInOpensItsPageOnTheNextRequestWithNoNewSign
 
 TEST_F(AdminArea, WritingAPostNeedsTheSignedFormOfThisSession) {
   Open(true);
-  AdminReadsPosts(id_);
   SignIn("ada", &ada_);
   std::string token = InputValue(Get("/admin/post", ada_).body, "token", 0);
   const std::string rest = "&title=Sneak+Post&summary=s&body=b";

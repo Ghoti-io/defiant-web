@@ -74,7 +74,8 @@ and says which each one is. Emptying an input clears the field, whatever its
 type.
 
 A reference field offers, by name, the entries of its target types that the
-person may read, and refuses an id of any other. Unpublished entries are offered
+person may read, and refuses an id of any other; a value the entry already holds
+is kept as it is, whoever saves it. Unpublished entries are offered
 and accepted only for a target type the person may manage; for any other type,
 published ones alone. A field that declares no
 target (a personal field's subject, for one) offers every kind of content. The

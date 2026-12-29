@@ -990,8 +990,14 @@ TEST_F(ContentFields, AFieldThePersonMayNotUpdateIsNotOnTheirFormAndIsKeptAsItWa
     p.field = "memo";
     p.field_len = 4;
     ASSERT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog, &p));
+    /* A role of its own: the administrator's holds as many grants as one may. */
+    char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_admin_principal(catalog, principal));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_role_create(catalog, "memos", 5, NULL));
     ASSERT_EQ(GDEFCORE_OK,
-        gdefcore_access_grant(catalog, "admin", 5, p.label, p.label_len, "core.role", 9));
+        gdefcore_access_principal_add_role(catalog, principal, strlen(principal), "memos", 5));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant(catalog, "memos", 5, p.label, p.label_len, "core.role", 9));
     gdefcore_catalog_destroy(catalog);
   }
   std::string path;
@@ -1415,6 +1421,117 @@ TEST_F(ContentFields, AnUnpublishedRecordIsOfferedToWhoWorksOnItsTypeAlone) {
       "&do=save&title=Rent&customer=" + did);
   EXPECT_EQ(200, typed.status);
   EXPECT_TRUE(Has(typed.body, "must be the id of one of the entities offered")) << typed.body;
+}
+
+TEST_F(ContentFields, ARequiredGroupAndAPersonalTypeMayBeSavedUnfinished) {
+  OpenTyped();
+  for (const auto & [type, rest] : std::vector<std::pair<const char *, const char *>>{
+           {kOrder, "&do=save&number=N1"}, {kPrivate, "&do=save&title=Day+one"}}) {
+    const std::string path = StartNew(ada_, type);
+    Reply form = Get(path.c_str(), ada_);
+    Reply saved = Post(path, ada_, TokenOf(form.body, "save"), rest);
+    EXPECT_EQ(303, saved.status) << type << ": " << saved.body;
+    const std::string listed = Get((std::string("/admin/content/") + type).c_str(), ada_).body;
+    EXPECT_EQ(1u, CountOf(listed, "<td>Unpublished</td>")) << type << ": " << listed;
+  }
+}
+
+/* A reference the record already holds was chosen by who could choose it, and
+ * whoever edits the record afterwards need not be able to. */
+TEST_F(ContentFields, AStoredReferenceIsKeptByWhoCouldNotChooseIt) {
+  OpenTyped();
+  GDEFCORE_Catalog * catalog = Catalog();
+  GDEFCORE_Field kid[1] = {ToRecipe(Typed("dish", GDEFSTOR_FIELD_REFERENCE))};
+  GDEFCORE_Field menu[2] = {Field("title", 1, 0, 0), Group("courses", kid, 1, 0, 1)};
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, "site.menu", 9, GDEFCORE_TYPE_CONTENT, menu, 2));
+  /* A role holds a bounded number of grants, and the administrator's is full
+   * with the typed records'. */
+  char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_admin_principal(catalog, principal));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_role_create(catalog, "menus", 5, NULL));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_principal_add_role(catalog, principal, strlen(principal), "menus", 5));
+  for (const char * action : {"create", "read", "update"}) {
+    Allow(catalog, "site.menu", action, {"menus"});
+  }
+  gdefcore_catalog_destroy(catalog);
+  std::string ids[2];
+  for (std::string & id : ids) {
+    const std::string path = StartNew(ada_);
+    id = path.substr(path.rfind('/') + 1);
+    Reply blank = Get(path.c_str(), ada_);
+    ASSERT_EQ(303, Post(path, ada_, TokenOf(blank.body, "save"), "&do=save&title=Soup").status);
+  }
+  const std::string invoice = StartNew(ada_, kInvoice);
+  Reply form = Get(invoice.c_str(), ada_);
+  ASSERT_EQ(303, Post(invoice, ada_, TokenOf(form.body, "save"),
+                     "&do=save&title=Rent&customer=" + ids[0])
+                     .status);
+  const std::string card = StartNew(ada_, "site.menu");
+  form = Get(card.c_str(), ada_);
+  Reply made = Post(card, ada_, TokenOf(form.body, "save"),
+      "&do=save&title=Lunch&courses-0--i=0&courses-0-dish=" + ids[0]);
+  ASSERT_EQ(303, made.status) << made.body;
+  /* bob works on both types and has nothing of recipes. */
+  const std::string bob = Person("bob", {"create", "read", "update"}, kInvoice);
+  {
+    GDEFCORE_Catalog * again = Catalog();
+    for (const char * label : {"read site.menu", "update site.menu"}) {
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_access_grant(again, "role-bob", 8, label, strlen(label), "core.role", 9));
+    }
+    gdefcore_catalog_destroy(again);
+  }
+  Reply edit = Get(invoice.c_str(), bob);
+  Reply kept = Post(invoice, bob, TokenOf(edit.body, "save"),
+      "&do=save&title=Rates&customer=" + ids[0]);
+  EXPECT_EQ(303, kept.status) << kept.body;
+  edit = Get(invoice.c_str(), bob);
+  Reply changed = Post(invoice, bob, TokenOf(edit.body, "save"),
+      "&do=save&title=Rates&customer=" + ids[1]);
+  EXPECT_EQ(200, changed.status);
+  EXPECT_TRUE(Has(changed.body, "must be the id of one of the entities offered"));
+  edit = Get(card.c_str(), bob);
+  const std::string item = ValueOf(edit.body, "courses-0--i");
+  Reply same = Post(card, bob, TokenOf(edit.body, "save"),
+      "&do=save&title=Dinner&courses-0--i=" + item + "&courses-0-dish=" + ids[0]);
+  EXPECT_EQ(303, same.status) << same.body;
+  edit = Get(card.c_str(), bob);
+  Reply other = Post(card, bob, TokenOf(edit.body, "save"),
+      "&do=save&title=Dinner&courses-0--i=" + item + "&courses-0-dish=" + ids[1]);
+  EXPECT_EQ(200, other.status);
+  EXPECT_TRUE(Has(other.body, "must be the id of one of the entities offered"));
+}
+
+TEST_F(ContentAdmin, AnEmptiedOptionalTextIsStoredAsNoValue) {
+  Open();
+  const std::string path = StartNew(ada_);
+  const std::string id = path.substr(path.rfind('/') + 1);
+  Reply form = Get(path.c_str(), ada_);
+  ASSERT_EQ(303, Post(path, ada_, TokenOf(form.body, "save"),
+                     "&do=save&title=Soup&summary=Warm")
+                     .status);
+  auto held = [this, &id]() {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_Field_Values read;
+    memset(&read, 0, sizeof read);
+    read.size = sizeof read;
+    read.field = "summary";
+    read.field_len = 7;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_values_many(
+            catalog, NULL, GDEFCORE_VIEW_CURRENT, id.data(), id.size(), "en", 2, &read, 1));
+    size_t count = read.count;
+    gdefcore_values_free(catalog, read.texts, read.lens, read.count);
+    gdefcore_catalog_destroy(catalog);
+    return count;
+  };
+  EXPECT_EQ(1u, held());
+  form = Get(path.c_str(), ada_);
+  ASSERT_EQ(303, Post(path, ada_, TokenOf(form.body, "save"), "&do=save&title=Soup&summary=")
+                     .status);
+  EXPECT_EQ(0u, held());
 }
 
 int main(int argc, char ** argv) {

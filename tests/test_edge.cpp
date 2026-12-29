@@ -422,7 +422,8 @@ TEST_F(Edge, Cookie) {
   EXPECT_EQ(200, anon.status);
   EXPECT_NE(std::string::npos, anon.body.find("Hello Title"));
   EXPECT_EQ(200, logged.status);
-  EXPECT_EQ(std::string::npos, logged.body.find("Hello Title"));
+  EXPECT_NE(std::string::npos, logged.body.find("class=\"post\""));
+  EXPECT_NE(std::string::npos, logged.body.find("Hello Title"));
   EXPECT_EQ(anon.status, bad.status);
   EXPECT_EQ(anon.body, bad.body);
   {
@@ -459,37 +460,9 @@ TEST_F(Edge, Cookie) {
     principal = gdefcore_request_principal(request, &principal_n);
     EXPECT_NE(principal, nullptr);
     EXPECT_EQ(GDEFCORE_PUBLIC_ID_LEN, principal_n);
-    {
-      char ** roles = NULL;
-      size_t role_count = 0;
-      size_t ri;
-      ASSERT_EQ(GDEFCORE_OK,
-          gdefcore_access_principal_roles(catalog, principal, principal_n, &roles,
-              &role_count));
-      ASSERT_GT(role_count, 0u);
-      for (ri = 0; ri < role_count; ri++) {
-        const char * confirm = "core.role";
-        if (strcmp(roles[ri], "authenticated") == 0) {
-          confirm = GDEFCORE_ACCESS_CONFIRM_AUTHENTICATED;
-        } else if (strcmp(roles[ri], "anonymous") == 0) {
-          confirm = GDEFCORE_ACCESS_CONFIRM_ANONYMOUS;
-        }
-        ASSERT_EQ(GDEFCORE_OK,
-            gdefcore_access_grant(catalog, roles[ri], strlen(roles[ri]),
-                "Read posts", 10, confirm, strlen(confirm)));
-      }
-      gdefcore_access_free(catalog, roles, role_count);
-    }
     gdefcore_request_destroy(request);
     gdefcore_catalog_destroy(catalog);
   }
-  logged = Ask(Req("GET", "/hello-title", "site.example",
-                   (std::string("Cookie: ") + cookie + "\r\n").c_str(), NULL),
-      20000);
-  EXPECT_EQ(200, logged.status);
-  EXPECT_GT(logged.body.size(), 0u);
-  EXPECT_NE(std::string::npos, logged.body.find("class=\"post\""));
-  EXPECT_NE(std::string::npos, logged.body.find("Hello Title"));
 }
 
 TEST_F(Edge, Inactive) {
@@ -1341,7 +1314,6 @@ TEST_F(Edge, AdminWritesAPostInTheSitesDefaultLanguage) {
   GDEFCORE_Catalog * catalog = NULL;
   ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
   Languages(catalog, "fr en");
-  AdminReadsPosts(id);
   std::string cookie = CookieLine(Login("ada", "secret"));
   Reply form = Get("/admin/post", cookie);
   std::string token = InputValue(form.body, "token", 0);
@@ -1442,7 +1414,6 @@ TEST_F(Edge, AdminUndo) {
   Site(id);
   AddUser(id, "bob", "hunter2");
   std::string admin = AdminPrincipal(id);
-  AdminReadsPosts(id);
   std::string cookie = CookieLine(Login("ada", "secret"));
   char other[GDEFCORE_PUBLIC_ID_LEN + 1];
   ASSERT_EQ(GDEFCORE_OK, gdefcore_id_generate(other));
@@ -1563,7 +1534,6 @@ TEST_F(Edge, AdminNamesAnUnpublishedPost) {
   char draft[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Catalog * catalog = NULL;
   Site(id);
-  AdminReadsPosts(id);
   std::string cookie = CookieLine(Login("ada", "secret"));
   ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
   {

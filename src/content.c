@@ -1943,6 +1943,7 @@ struct Vctx {
   int stored;
   int by_tree;
   int publishing; /* required fields and groups are asked for */
+  const GDEFCORE_Tree * old; /* what the record stores, or NULL */
   const char * body;
   size_t body_len;
   struct Errs * errs;
@@ -1965,9 +1966,65 @@ static int shown(struct Ctx * c, const char * type, const char * id, int stored,
 /* Every value in the body against its field's type, and every required field
  * and group against being there: what is wrong, beside the control it is
  * about. Walks the body as the form was drawn. */
-static void validate_fields(const struct Vctx * v, size_t parent, const char * prefix);
+/* The item of the stored tree that has no counterpart: nothing is stored there. */
+#define NO_ITEM ((size_t)-1)
 
-static void validate_group(const struct Vctx * v, size_t gi, const char * prefix) {
+static void validate_fields(const struct Vctx * v, size_t parent, const char * prefix,
+    size_t oitem);
+
+/* The stored item @p id under @p oitem in group field @p g, or NO_ITEM. */
+static size_t stored_item(const struct Vctx * v, size_t oitem,
+    const GDEFCORE_FieldInfo * g, uint64_t id) {
+  size_t cn;
+  size_t k;
+  if (oitem == NO_ITEM || id == 0) {
+    return NO_ITEM;
+  }
+  cn = gdefcore_tree_child_count(v->old, oitem, fname(g), fname_len(g));
+  for (k = 0; k < cn; k++) {
+    size_t child = 0;
+    GDEFCORE_TreeItem ti;
+    memset(&ti, 0, sizeof ti);
+    ti.size = sizeof ti;
+    if (gdefcore_tree_child(v->old, oitem, fname(g), fname_len(g), k, &child) == GDEFCORE_OK &&
+        gdefcore_tree_item(v->old, child, &ti) == GDEFCORE_OK && ti.id == id) {
+      return child;
+    }
+  }
+  return NO_ITEM;
+}
+
+/* Whether the stored item @p oitem already holds @p t in field @p f. Such a
+ * value was accepted when it was stored, and saving the form again does not ask
+ * whether this person could choose it now. */
+static int already_stored(const struct Vctx * v, size_t oitem, const GDEFCORE_FieldInfo * f,
+    const char * t, size_t n) {
+  const char * text = NULL;
+  size_t len = 0;
+  size_t cn;
+  size_t k;
+  if (oitem == NO_ITEM) {
+    return 0;
+  }
+  if (!f->many) {
+    return gdefcore_tree_get(v->old, oitem, fname(f), fname_len(f), &text, &len) ==
+               GDEFCORE_OK &&
+           text != NULL && len == n && memcmp(text, t, n) == 0;
+  }
+  cn = gdefcore_tree_child_count(v->old, oitem, fname(f), fname_len(f));
+  for (k = 0; k < cn; k++) {
+    size_t child = 0;
+    if (gdefcore_tree_child(v->old, oitem, fname(f), fname_len(f), k, &child) == GDEFCORE_OK &&
+        gdefcore_tree_get(v->old, child, "", 0, &text, &len) == GDEFCORE_OK && text != NULL &&
+        len == n && memcmp(text, t, n) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void validate_group(const struct Vctx * v, size_t gi, const char * prefix,
+    size_t oitem) {
   const GDEFCORE_FieldInfo * g = &v->s->f[gi];
   size_t k;
   size_t kept = 0;
@@ -1989,7 +2046,7 @@ static void validate_group(const struct Vctx * v, size_t gi, const char * prefix
     if (id == 0 && item_blank(v->s, gi, nprefix, v->body, v->body_len)) {
       continue;
     }
-    validate_fields(v, gi, nprefix);
+    validate_fields(v, gi, nprefix, stored_item(v, oitem, g, id));
     kept++;
   }
   if (g->required && kept == 0) {
@@ -2002,7 +2059,8 @@ static void validate_group(const struct Vctx * v, size_t gi, const char * prefix
   }
 }
 
-static void validate_fields(const struct Vctx * v, size_t parent, const char * prefix) {
+static void validate_fields(const struct Vctx * v, size_t parent, const char * prefix,
+    size_t oitem) {
   size_t j;
   for (j = 0; j < v->s->n; j++) {
     const GDEFCORE_FieldInfo * f = &v->s->f[j];
@@ -2018,7 +2076,7 @@ static void validate_fields(const struct Vctx * v, size_t parent, const char * p
       continue;
     }
     if (f->type == GDEFSTOR_FIELD_GROUP) {
-      validate_group(v, j, prefix);
+      validate_group(v, j, prefix, oitem);
       continue;
     }
     if (f->personal || strlen(prefix) + fname_len(f) >= sizeof cname) {
@@ -2033,8 +2091,13 @@ static void validate_fields(const struct Vctx * v, size_t parent, const char * p
       }
       if (got_n > 0) {
         size_t list = v->s->list_of[f - v->s->f];
-        const char * msg = typed_msg(v->c, f, list == 0 ? NULL : &v->s->lists[list - 1], got,
-            got_n);
+        int kept = f->type == GDEFSTOR_FIELD_REFERENCE &&
+                   (parent != GDEFCORE_TREE_ROOT ||
+                       field_readable(v->c, v->type, v->id, v->stored, fname(f), fname_len(f))) &&
+                   already_stored(v, oitem, f, got, got_n);
+        const char * msg = kept ? NULL
+                                : typed_msg(v->c, f,
+                                      list == 0 ? NULL : &v->s->lists[list - 1], got, got_n);
         given++;
         if (msg != NULL) {
           err_add(v->errs, cname, msg);
@@ -2178,17 +2241,11 @@ static int collect_flat(struct Ctx * c, const struct Schema * s, const char * ty
     fl->values[slot].text_lens = fl->lens[slot];
     fl->values[slot].count = count;
     if (count == 0) {
-      /* Nothing typed. A field that holds nothing stays as it is. One that
-       * held a value is cleared, by no values; a single text that is not
-       * required is instead set to the empty text. The form is filled in the
-       * record's own language, where a required text emptied is no value. */
+      /* Nothing typed: a field that holds nothing stays as it is, and one
+       * that held a value is cleared, by no values, whatever its type. The form
+       * is filled in the record's own language, so only that is cleared. */
       if (as_tree || !stored || !held(c, type, id, lang, lang_n, fl->names[slot])) {
         continue;
-      }
-      if (!f->many && !f->required && (f->type == GDEFSTOR_FIELD_TEXT || f->type == 0)) {
-        fl->slots[slot][0] = "";
-        fl->lens[slot][0] = 0;
-        fl->values[slot].count = 1;
       }
     }
     fl->n++;
@@ -2414,12 +2471,18 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
   vc.body = body;
   vc.body_len = body_len;
   vc.errs = &again.errs;
-  validate_fields(&vc, GDEFCORE_TREE_ROOT, "");
-  fl = (struct Flat *)calloc(1, sizeof *fl);
-  if (fl == NULL) {
+  if (edit_language(c, type, strlen(type), id, lang, &lang_n) != 0) {
     goto done;
   }
-  if (edit_language(c, type, strlen(type), id, lang, &lang_n) != 0) {
+  if (stored &&
+      gdefcore_entity_tree(c->catalog, NULL, GDEFCORE_VIEW_DRAFT, id, GDEFCORE_PUBLIC_ID_LEN,
+          lang, lang_n, &ot) != GDEFCORE_OK) {
+    goto done;
+  }
+  vc.old = ot;
+  validate_fields(&vc, GDEFCORE_TREE_ROOT, "", ot == NULL ? NO_ITEM : 0);
+  fl = (struct Flat *)calloc(1, sizeof *fl);
+  if (fl == NULL) {
     goto done;
   }
   if (collect_flat(c, &schema, type, id, stored, as_tree, lang, lang_n, body, body_len, fl,
@@ -2441,11 +2504,6 @@ static int save_post(struct Ctx * c, const char * type, int kind, const char * i
     }
     gdefcore_changeset_set_request(cs, c->request);
     if (as_tree) {
-      if (stored &&
-          gdefcore_entity_tree(c->catalog, NULL, GDEFCORE_VIEW_DRAFT, id, GDEFCORE_PUBLIC_ID_LEN,
-              lang, lang_n, &ot) != GDEFCORE_OK) {
-        goto done;
-      }
       if (gdefcore_tree_create(c->catalog, &nt) != GDEFCORE_OK) {
         goto done;
       }
