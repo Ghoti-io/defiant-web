@@ -398,7 +398,10 @@ TEST_F(SettingsAdmin, TheLanguagesAreEditedOnTheirOwnPageAndACollisionIsRefused)
   GrantSettings();
   std::string page = Get("/admin/settings/core/language", cookie_).body;
   EXPECT_TRUE(Has(page, "name=\"s.core.languages\"")) << page;
-  EXPECT_TRUE(Has(page, "name=\"s.core.language_methods\"")) << page;
+  /* The methods are a table: one box and one order number each. */
+  EXPECT_TRUE(Has(page, "name=\"m.on.core.browser\"")) << page;
+  EXPECT_TRUE(Has(page, "name=\"m.order.core.url_prefix\"")) << page;
+  EXPECT_FALSE(Has(page, "name=\"s.core.language_methods\"")) << page;
   EXPECT_TRUE(Has(page, "name=\"s.core.language_prefixes\"")) << page;
   EXPECT_FALSE(Has(Get("/admin/settings/core/site", cookie_).body, "s.core.languages"));
   Reply bad = PostForm("/admin/settings/core/language", cookie_,
@@ -410,6 +413,19 @@ TEST_F(SettingsAdmin, TheLanguagesAreEditedOnTheirOwnPageAndACollisionIsRefused)
       Body(page, "&s.core.languages=" + Enc("en fr")));
   EXPECT_TRUE(Has(done.body, "<div class=\"message status\">Saved.</div>")) << done.body;
   EXPECT_TRUE(Has(Decoded(done.body), "en fr")) << done.body;
+  /* The table is composed into the list: the ticked rows, by their numbers. */
+  page = Get("/admin/settings/core/language", cookie_).body;
+  done = PostForm("/admin/settings/core/language", cookie_,
+      Body(page, "&m.rows=core.url_prefix+core.browser+core.query+core.cookie"
+                 "&m.on.core.url_prefix=on&m.order.core.url_prefix=2"
+                 "&m.on.core.browser=on&m.order.core.browser=3"
+                 "&m.on.core.cookie=on&m.order.core.cookie=1"
+                 "&m.order.core.query=1"));
+  EXPECT_TRUE(Has(done.body, "<div class=\"message status\">Saved.</div>")) << done.body;
+  page = Get("/admin/settings/core/language", cookie_).body;
+  EXPECT_TRUE(Has(Decoded(page),
+      "name=\"m.rows\" value=\"core.cookie core.url_prefix core.browser "))
+      << page;
 }
 
 TEST_F(SettingsAdmin, SavingWhatIsThereWritesNothingAndSaysSo) {

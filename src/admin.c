@@ -56,6 +56,7 @@
 #include <ghoti.io/security/random.h>
 #include <ghoti.io/security/sha256.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5726,6 +5727,85 @@ static int hosts_are_ours(const char * value, size_t n,
   return 1;
 }
 
+/* The list the table of language methods asks for: the names of `m.rows` whose
+ * `m.on.` box is ticked, by their `m.order.` numbers, rows of one number (or of
+ * none, after every number) in the order shown. NULL when the form holds no
+ * table, or memory ran out. */
+static char * composed_methods(const char * body, size_t body_len,
+    size_t * out_n) {
+  enum { kRows = 64 };
+  struct {
+    const char * name;
+    size_t len;
+    unsigned long order;
+  } row[kRows];
+  size_t n = 0;
+  char * rows = NULL;
+  size_t rows_n = 0;
+  size_t at = 0;
+  size_t i;
+  char * out;
+  size_t used = 0;
+  if (form_field_alloc(body, body_len, "m.rows", 0, &rows, &rows_n) != 0) {
+    return NULL;
+  }
+  while (at < rows_n && n < kRows) {
+    size_t from;
+    size_t len;
+    char field[200];
+    char * value = NULL;
+    size_t value_n = 0;
+    unsigned long order = ULONG_MAX;
+    size_t k;
+    while (at < rows_n && rows[at] == ' ') {
+      at += 1;
+    }
+    for (from = at; at < rows_n && rows[at] != ' '; at++) {
+    }
+    len = at - from;
+    if (len == 0 || len > 150) {
+      continue;
+    }
+    snprintf(field, sizeof field, "m.on.%.*s", (int)len, rows + from);
+    if (form_field_alloc(body, body_len, field, 0, &value, &value_n) != 0) {
+      continue;
+    }
+    free(value);
+    value = NULL;
+    snprintf(field, sizeof field, "m.order.%.*s", (int)len, rows + from);
+    if (form_field_alloc(body, body_len, field, 0, &value, &value_n) == 0) {
+      char * end = value;
+      unsigned long got = strtoul(value, &end, 10);
+      if (end != value) {
+        order = got;
+      }
+      free(value);
+    }
+    /* Insert after every row whose number is not above this one. */
+    for (k = n; k > 0 && row[k - 1].order > order; k--) {
+      row[k] = row[k - 1];
+    }
+    row[k].name = rows + from;
+    row[k].len = len;
+    row[k].order = order;
+    n += 1;
+  }
+  out = (char *)malloc(rows_n + 1);
+  if (out != NULL) {
+    for (i = 0; i < n; i++) {
+      if (used > 0) {
+        out[used++] = ' ';
+      }
+      memcpy(out + used, row[i].name, row[i].len);
+      used += row[i].len;
+    }
+    out[used] = '\0';
+    *out_n = used;
+  }
+  free(rows);
+  return out;
+}
+
 static int settings_write(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
     GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
     const char * session, size_t session_len, const char * path, const char * key,
@@ -5806,7 +5886,12 @@ static int settings_write(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request
     } else {
       snprintf(field, sizeof field, "s.%.*s", (int)s.name_len, s.name);
       if (form_field_alloc(body, body_len, field, 0, &value, &value_n) != 0) {
-        continue;
+        /* The language methods are posted as a table, not as one field. */
+        if (s.name_len != sizeof GDEFCORE_SETTING_LANGUAGE_METHODS - 1 ||
+            memcmp(s.name, GDEFCORE_SETTING_LANGUAGE_METHODS, s.name_len) != 0 ||
+            (value = composed_methods(body, body_len, &value_n)) == NULL) {
+          continue;
+        }
       }
       value_n = normalize_newlines(value, value_n);
       if (s.secret && value_n == 0) {

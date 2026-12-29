@@ -330,6 +330,16 @@ the write is decided again by the core for each setting (`core.settings.edit`
 may carry a condition on the setting's group). An environment-local secret is
 shown as Set or Not set and never again.
 
+## The language methods
+
+On `/admin/settings/core/language` the methods for choosing a visitor's
+language are a table, one row for each there is (the built-in ones, the host
+program's and the enabled modules'), with a box to use it and its order number.
+The listed ones come first, and rows with equal numbers keep the order shown. A
+listed method whose module is not enabled stays in the table, shown as
+unavailable. The page says which orders keep the language switcher from
+visitors: a method they cannot change, placed above one they can.
+
 ## Your language
 
 `/account/language` is for any signed-in person, with or without a permission:

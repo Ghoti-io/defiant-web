@@ -77,7 +77,9 @@ how it is asked; by default a prefix on the path (`/fr/about`) wins and
 otherwise the browser's `Accept-Language` does. A query parameter
 (`?language=fr`) and a cookie (`__Host-lang`) can be enabled. The methods, the
 prefixes and the settings' rules are in the core's documentation, under
-"Choosing a web request's language".
+"Choosing a web request's language". A module can add methods, and so can a
+program that builds on the server, with `gdefcore_host_add_language_method()`
+before it serves; the administrator's language page lists them all.
 
 Every declared language has a prefix, the default too, and `/fr` is the French
 front page. A negotiated response says which language it is in with
