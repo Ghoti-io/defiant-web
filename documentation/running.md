@@ -75,7 +75,7 @@ A site that declares more than one language (`core.languages`) chooses one for
 each public page and view. The setting `core.language_methods` lists, in order,
 how it is asked; by default a prefix on the path (`/fr/about`) wins and
 otherwise the browser's `Accept-Language` does. A query parameter
-(`?language=fr`) and a cookie (`lang`) can be enabled. The methods, the
+(`?language=fr`) and a cookie (`__Host-lang`) can be enabled. The methods, the
 prefixes and the settings' rules are in the core's documentation, under
 "Choosing a web request's language".
 
@@ -83,6 +83,16 @@ Every declared language has a prefix, the default too, and `/fr` is the French
 front page. A negotiated response says which language it is in with
 `Content-Language`, and names in `Vary` what was consulted to choose it. Pages
 are still served `Cache-Control: no-store`.
+
+A visitor chooses with the language switcher (the `core.language_switcher`
+widget), which posts `language` and `to` to `/language`. The post's Origin is
+checked, and a signed-in person's post carries their token. A language the site
+does not declare, or a `to` that is not a path of this site, is a 400. The
+choice saves a signed-in person's preference, sets the language cookie when the
+site reads one (`__Host-lang`, or `lang` over plain loopback; `Secure;
+HttpOnly; SameSite=Lax; Path=/`, for a year), and answers 303 to `to` as
+written for the choice. It is a 404 when there is nothing to save and no link
+says the language. The cookie, like the session, is one host's.
 
 The links a page writes stay in the language of the request when its URL said
 which: menus, tabs, breadcrumbs, a view's pager and filter form, and any

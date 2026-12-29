@@ -121,6 +121,7 @@ enum GDEFWEB_Signout gdefweb_admin_signout(GDEFCORE_Catalog * catalog,
 /* The form ids of the two posts that choose a language: the account page's and
  * the switcher's. */
 #define GDEFWEB_ACCOUNT_LANGUAGE_FORM "account-language"
+#define GDEFWEB_SWITCH_LANGUAGE_FORM "language"
 
 /* Whether the body of a post carries a `token` that verifies for this session
  * and was signed for the form @p purpose. The Origin is the caller's check. */

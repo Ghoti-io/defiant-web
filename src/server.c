@@ -37,6 +37,7 @@
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-core/request.h>
+#include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/upload.h>
 #include "admin.h"
 #include "nav.h"
@@ -1659,6 +1660,87 @@ static int language_cookie_line(const GDEFWEB_Server * server,
   return n < 0 || (size_t)n >= cap ? -1 : 0;
 }
 
+/* The declared language @p tag names, in the site's spelling, into @p out; empty
+ * when the site declares none such. */
+static GDEFCORE_Result declared_language(GDEFCORE_Catalog * catalog,
+    const char * tag, char out[GDEFCORE_LANGUAGE_TAG_SIZE]) {
+  char * list = NULL;
+  size_t n = 0;
+  size_t at = 0;
+  size_t want = strlen(tag);
+  GDEFCORE_Result rc = gdefcore_settings_get(catalog, GDEFCORE_SETTING_LANGUAGES,
+      strlen(GDEFCORE_SETTING_LANGUAGES), &list, &n, NULL);
+  out[0] = '\0';
+  while (rc == GDEFCORE_OK && at < n) {
+    size_t end = at;
+    while (end < n && list[end] != ' ') {
+      end += 1;
+    }
+    if (end - at == want && end - at < GDEFCORE_LANGUAGE_TAG_SIZE &&
+        ascii_eq(list + at, tag, want)) {
+      memcpy(out, list + at, want);
+      out[want] = '\0';
+      break;
+    }
+    at = end + 1;
+  }
+  gdefcore_text_free(catalog, list);
+  return rc;
+}
+
+/* What signs the language switcher's forms while a page is drawn. */
+struct SwitchToken {
+  const GDEFWEB_Allocator * alloc;
+  GDEFCORE_Catalog * catalog;
+  GDEFCORE_Request * request;
+  GDEFCORE_Keyring * keyring;
+  const uint8_t * root;
+  size_t root_len;
+  const char * session;
+};
+
+static int switch_token(void * user, char * out, size_t cap) {
+  const struct SwitchToken * t = (const struct SwitchToken *)user;
+  char * token = gdefweb_admin_sign(t->alloc, t->catalog, t->request,
+      t->keyring, t->root, t->root_len, t->session,
+      GDEFWEB_SWITCH_LANGUAGE_FORM);
+  int ok = token != NULL && strlen(token) < cap;
+  if (ok) {
+    memcpy(out, token, strlen(token) + 1);
+  }
+  gcu_allocator_free(t->alloc, token);
+  return ok;
+}
+
+/* Add to the `Vary` text @p vary each name the switcher consulted that it does
+ * not hold. */
+static void vary_merge(const GDEFCORE_Request * request, char * vary,
+    size_t cap) {
+  char names[GDEFCORE_LANGUAGE_VARY_MAX][GDEFCORE_LANGUAGE_VARY_NAME_MAX + 1];
+  size_t count = 0;
+  size_t i;
+  if (gdefcore_language_switcher_vary(request, names, &count) != GDEFCORE_OK) {
+    return;
+  }
+  for (i = 0; i < count; i++) {
+    size_t n = strlen(names[i]);
+    size_t have = strlen(vary);
+    size_t at = 0;
+    int held = 0;
+    while (at < have && !held) {
+      size_t end = at;
+      while (end < have && vary[end] != ',') {
+        end += 1;
+      }
+      held = end - at == n && ascii_eq(vary + at, names[i], n);
+      at = end + 2;
+    }
+    if (!held && have + n + 3 < cap) {
+      snprintf(vary + have, cap - have, "%s%s", have > 0 ? ", " : "", names[i]);
+    }
+  }
+}
+
 /*
  * Save a visitor's choice of @p tag (empty: no preference) and send them to
  * @p to written for it: the account's preference for a signed-in person, and
@@ -1684,7 +1766,16 @@ static void switch_language(GDEFWEB_Server * server, GCU_Socket * sock,
   } else {
     who_n = 0;
   }
+  char declared[GDEFCORE_LANGUAGE_TAG_SIZE];
+  declared[0] = '\0';
   if (tag[0] != '\0') {
+    rc = declared_language(catalog, tag, declared);
+    if (rc == GDEFCORE_OK && declared[0] == '\0') {
+      rc = GDEFCORE_ERR_INVALID;
+    }
+    tag = declared;
+  }
+  if (rc == GDEFCORE_OK && tag[0] != '\0') {
     rc = gdefcore_language_link(catalog, request, input, to, strlen(to), tag,
         strlen(tag), &location, &location_n);
   }
@@ -1692,6 +1783,12 @@ static void switch_language(GDEFWEB_Server * server, GCU_Socket * sock,
     rc = gdefcore_language_method_listed(catalog,
         GDEFCORE_LANGUAGE_METHOD_COOKIE,
         strlen(GDEFCORE_LANGUAGE_METHOD_COOKIE), &listed_cookie);
+  }
+  if (rc == GDEFCORE_OK && who_n == 0 && !listed_cookie &&
+      (location == NULL || strcmp(location, to) == 0)) {
+    fixed_404(server, sock, method, path, client);
+    gdefcore_text_free(catalog, location);
+    return;
   }
   if (rc == GDEFCORE_OK && who_n > 0) {
     rc = gdefcore_account_language_set(catalog, who, who_n, tag, strlen(tag));
@@ -1747,6 +1844,8 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
   char set_line[1200];
   session_value[0] = '\0';
   struct Extra lang;
+  struct SwitchToken signer;
+  GDEFCORE_Language_Input input;
   char vary[GDEFCORE_LANGUAGE_VARY_MAX * (GDEFCORE_LANGUAGE_VARY_NAME_MAX + 2)];
   char content_language[GDEFCORE_LANGUAGE_TAG_SIZE];
   const char * route = NULL;
@@ -1908,7 +2007,6 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
   route = in.path;
   if (span_eq(in.method, strlen(in.method), "GET") &&
       !gdefcore_language_path_excluded(in.path, strlen(in.path))) {
-    GDEFCORE_Language_Input input;
     GDEFCORE_Language_Choice choice;
     language_input(server, &in, key_src, key, key_len, &input);
     memset(&choice, 0, sizeof choice);
@@ -1923,9 +2021,14 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
           in.method, in.path, client);
       goto out;
     }
+    signer = (struct SwitchToken){server->alloc, catalog, request, keyring,
+        server->root, sizeof server->root, session_value};
+    (void)gdefcore_language_switcher_bind(request, &input, switch_token,
+        &signer);
     /* A prefix is taken off the front, so what is left ends where the path
      * does. */
     route = choice.path;
+    vary[0] = '\0';
     if (choice.nvary > 0) {
       size_t at = 0;
       size_t i;
@@ -2080,6 +2183,34 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     const char * page = gdefweb_admin_login_page(0);
     reply(server, sock, 200, "OK", page, strlen(page), NULL,
         "text/html; charset=utf-8", in.method, in.path, client);
+    goto out;
+  }
+  if (span_eq(in.method, strlen(in.method), "POST") &&
+      span_eq(in.path, strlen(in.path), "/language")) {
+    char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+    size_t tag_n = 0;
+    char to[2048];
+    size_t to_n = 0;
+    size_t who_n = 0;
+    GDEFCORE_Language_Input input;
+    if (gdefcore_request_principal(request, &who_n) != NULL &&
+        !gdefweb_admin_form_ok(catalog, request, keyring, server->root,
+            sizeof server->root, session_value, in.body, in.body_len, in.ctype,
+            GDEFWEB_SWITCH_LANGUAGE_FORM)) {
+      reply(server, sock, 403, "Forbidden", "", 0, NULL, NULL, in.method,
+          in.path, client);
+    } else if (form_pair(in.body, in.body_len, "language", tag, sizeof tag,
+                   &tag_n) != 0 ||
+        tag_n == 0 || strlen(tag) != tag_n ||
+        form_pair(in.body, in.body_len, "to", to, sizeof to, &to_n) != 0 ||
+        !gdefcore_language_path_relative(to, to_n)) {
+      reply(server, sock, 400, "Bad Request", "", 0, NULL, NULL, in.method,
+          in.path, client);
+    } else {
+      language_input(server, &in, key_src, key, key_len, &input);
+      switch_language(server, sock, catalog, request, &input, tag, to,
+          in.method, in.path, client);
+    }
     goto out;
   }
   if (span_eq(in.path, strlen(in.path), "/account/language") &&
@@ -2246,6 +2377,10 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
           GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n);
     }
     gdefcore_routes_destroy(routes);
+    if (lang.content_language != NULL) {
+      vary_merge(request, vary, sizeof vary);
+      lang.vary = vary[0] != '\0' ? vary : NULL;
+    }
     {
       struct Extra pub = lang;
       pub.csp = gdefweb_public_csp();
