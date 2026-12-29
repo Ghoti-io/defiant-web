@@ -666,6 +666,9 @@ static int default_site_host(const GDEFWEB_Server * server, const char * host,
   if (server->listener == NULL || host == NULL) {
     return 0;
   }
+  if (n > 0 && host[n - 1] == '.') {
+    n -= 1; /* the same name, written out to the root */
+  }
   while (next_name(server->site_hosts, server->site_hosts_len, &at, &name,
       &name_len)) {
     if (n == name_len && ascii_eq(host, name, n)) {
@@ -1688,6 +1691,45 @@ static GDEFCORE_Result declared_language(GDEFCORE_Catalog * catalog,
   return rc;
 }
 
+/* What says whether a language host is one the server answers for a tenant. */
+struct HostOurs {
+  GDEFWEB_Server * server;
+  GDEFCORE_Catalog * catalog;
+};
+
+static int host_ours(void * user, const char * host, size_t len) {
+  const struct HostOurs * h = (const struct HostOurs *)user;
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char * placement = NULL;
+  char * edition = NULL;
+  char * status = NULL;
+  size_t placement_n = 0;
+  size_t edition_n = 0;
+  size_t status_n = 0;
+  size_t tenant_n = 0;
+  const uint8_t * tenant = gdefcore_catalog_tenant(h->catalog, &tenant_n);
+  GDEFSTOR_Limits limits;
+  GDEFCORE_Result rc = gdefcore_inst_resolve(h->server->inst, host, len, id,
+      &placement, &placement_n, &edition, &edition_n, &status, &status_n,
+      &limits);
+  if (rc == GDEFCORE_OK) {
+    gdefcore_inst_text_free(h->server->inst, placement);
+    gdefcore_inst_text_free(h->server->inst, edition);
+    gdefcore_inst_text_free(h->server->inst, status);
+  } else if (!default_site_host(h->server, host, len) ||
+      gdefcore_inst_default(h->server->inst, id) != GDEFCORE_OK) {
+    return 0;
+  }
+  {
+    /* A catalog knows its tenant by its storage key. */
+    uint8_t storage[16];
+    return tenant_n == sizeof storage &&
+        gdefcore_inst_storage_key(h->server->inst, id, GDEFCORE_PUBLIC_ID_LEN,
+            storage) == GDEFCORE_OK &&
+        memcmp(tenant, storage, sizeof storage) == 0;
+  }
+}
+
 /* What signs the language switcher's forms while a page is drawn. */
 struct SwitchToken {
   const GDEFWEB_Allocator * alloc;
@@ -2319,7 +2361,8 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     memset(&page, 0, sizeof page);
     if (gdefweb_admin_serve(server->alloc, catalog, request, keyring,
             server->root, sizeof server->root, in.method, in.path, session_value,
-            in.body, in.body_len, in.ctype, &page) != 0) {
+            in.body, in.body_len, in.ctype, &page, host_ours,
+            &(struct HostOurs){server, catalog}) != 0) {
       reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
           in.method, in.path, client);
     } else if (page.status == 404 && page.body == NULL &&

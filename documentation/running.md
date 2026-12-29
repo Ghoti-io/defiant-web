@@ -84,6 +84,13 @@ front page. A negotiated response says which language it is in with
 `Content-Language`, and names in `Vary` what was consulted to choose it. Pages
 are still served `Cache-Control: no-store`.
 
+A language can have a host of its own (`core.subdomain` and the setting
+`core.language_hosts`). That is for the default site: each host is one of
+`DEFIANT_SITE_HOSTS`, and the admin refuses to save one this site does not
+answer to. A trailing dot on a `Host` is ignored. Neither the session cookie nor
+the language cookie crosses hosts, so a person signed in at one language's host
+is signed out at another's, and a choice made with the cookie is that host's.
+
 A visitor chooses with the language switcher (the `core.language_switcher`
 widget), which posts `language` and `to` to `/language`. The post's Origin is
 checked, and a signed-in person's post carries their token. A language the site

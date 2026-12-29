@@ -46,9 +46,12 @@ class Language : public Edge {
   char id_[GDEFCORE_PUBLIC_ID_LEN + 1];
   GDEFCORE_Catalog * catalog_ = NULL;
 
+  /* The tenant the test is about, into id_. */
+  virtual void Tenant() { Site(id_); }
+
   void SetUp() override {
     Edge::SetUp();
-    Site(id_);
+    Tenant();
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_inst_catalog_open(inst_, id_, strlen(id_), &catalog_));
     Restyle("layout", kLayout);
@@ -474,6 +477,58 @@ TEST_F(Language, ASignedInSwitchCarriesATokenAndSavesThePreference) {
   ASSERT_EQ(303, moved.status) << moved.raw;
   EXPECT_EQ("/fr/hello-title", HeaderValue(moved, "Location"));
   Shows(Get("/hello-title", cookie), "fr", "/hello-title", "/fr/hello-title");
+}
+
+/* The default tenant, which answers to two names. */
+class LanguageHosts : public Language {
+ protected:
+  void Tenant() override {
+    SetEnv("DEFIANT_SITE_HOSTS", "site.example,fr.site.example");
+    Listen(NULL);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_default(inst_, id_));
+    InstallKit(id_);
+    Publish(id_, "hello-title", "Hello Title");
+  }
+
+  Reply At(const char * host, const char * path) {
+    return Ask(Req("GET", path, host, "", NULL), 20000);
+  }
+};
+
+TEST_F(LanguageHosts, ALanguageIsServedAtItsOwnHostAndLinkedThere) {
+  Languages(catalog_, "en fr");
+  Methods("core.url_prefix core.subdomain core.browser");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_grant(catalog_, "admin", 5,
+          GDEFCORE_SETTINGS_EDIT_LABEL, strlen(GDEFCORE_SETTINGS_EDIT_LABEL),
+          "core.role", 9));
+  const std::string cookie = CookieLine(Login("ada", "secret"));
+  auto save = [&](const char * hosts) {
+    const Reply form = Get("/admin/settings/core/language", cookie);
+    EXPECT_EQ(200, form.status) << form.raw;
+    return PostForm("/admin/settings/core/language", cookie,
+        "token=" + InputValue(form.body, "token", 0) + "&version=" +
+            InputValue(form.body, "version", 0) +
+            "&s.core.language_hosts=" + hosts);
+  };
+  /* A name this site does not answer to would send visitors away. */
+  Reply page = save("en%3Dsite.example+fr%3Dother.example");
+  EXPECT_NE(std::string::npos,
+      page.body.find("is not one this site answers to"))
+      << page.body;
+  EXPECT_EQ(std::string::npos, page.body.find("other.example")) << page.body;
+  page = save("fr%3Dfr.site.example");
+  EXPECT_NE(std::string::npos, page.body.find("default language"))
+      << page.body;
+  page = save("en%3Dsite.example+fr%3Dfr.site.example");
+  ASSERT_NE(std::string::npos, page.body.find("Saved.")) << page.body;
+  Shows(At("FR.site.example.", "/hello-title"), "fr", "/hello-title",
+      "/hello-title");
+  Shows(At("site.example", "/hello-title"), "en", "/hello-title",
+      "https://fr.site.example/hello-title");
+  /* A prefix wins over the default language's host. */
+  Shows(At("site.example", "/fr/hello-title"), "fr", "/fr/hello-title",
+      "https://fr.site.example/hello-title");
 }
 
 }  // namespace

@@ -34,6 +34,10 @@
 
 #include <stddef.h>
 
+/* Whether @p host, a lower-cased name without a port, is one the server
+ * answers for this tenant. */
+typedef int (*GDEFWEB_Host_Ours_Fn)(void * user, const char * host, size_t len);
+
 struct GDEFWEB_Admin_Reply {
   int status;
   const char * reason;
@@ -149,6 +153,7 @@ int gdefweb_admin_serve(const GDEFWEB_Allocator * alloc,
     GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
     const char * method, const char * path, const char * session,
     const char * body, size_t body_len, const char * ctype,
-    struct GDEFWEB_Admin_Reply * out);
+    struct GDEFWEB_Admin_Reply * out,
+    GDEFWEB_Host_Ours_Fn host_ours, void * host_user);
 
 #endif /* GHOTI_IO_GDEFWEB_ADMIN_H */

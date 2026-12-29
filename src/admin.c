@@ -47,6 +47,7 @@
 #include <ghoti.io/defiant-core/menu.h>
 #include <ghoti.io/defiant-core/message.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/siteasset.h>
@@ -5688,10 +5689,48 @@ static int settings_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
   return take_page(&page, out);
 }
 
+/* Whether every host of the `tag=host` pairs of @p value is one this site
+ * answers to. A pair that is no pair is the core's to refuse. */
+static int hosts_are_ours(const char * value, size_t n,
+    GDEFWEB_Host_Ours_Fn ours, void * user) {
+  size_t at = 0;
+  while (at < n) {
+    char name[256];
+    size_t len = 0;
+    int seen = 0;
+    for (; at < n && value[at] != ' '; at++) {
+      char c = value[at];
+      if (!seen) {
+        seen = c == '=';
+        continue;
+      }
+      if (c >= 'A' && c <= 'Z') {
+        c = (char)(c - 'A' + 'a');
+      }
+      if (len < sizeof name) {
+        name[len++] = c;
+      }
+    }
+    at += 1;
+    {
+      const char * port = (const char *)memchr(name, ':', len);
+      len = port != NULL ? (size_t)(port - name) : len;
+    }
+    if (len > 0 && name[len - 1] == '.') {
+      len -= 1;
+    }
+    if (len > 0 && (ours == NULL || !ours(user, name, len))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int settings_write(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
     GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
     const char * session, size_t session_len, const char * path, const char * key,
-    const char * body, size_t body_len, struct GDEFWEB_Admin_Reply * out) {
+    const char * body, size_t body_len, GDEFWEB_Host_Ours_Fn host_ours,
+    void * host_user, struct GDEFWEB_Admin_Reply * out) {
   char token[4096];
   size_t token_n = 0;
   unsigned char raw[3072];
@@ -5702,6 +5741,7 @@ static int settings_write(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request
   uint64_t base = 0;
   const char * who;
   size_t who_n = 0;
+  int foreign = 0;
   char version[64];
   size_t version_n = 0;
   GDEFCORE_Setting_Change changes[GDEFCORE_SETTINGS_SAVE_MAX];
@@ -5782,6 +5822,10 @@ static int settings_write(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request
       free(value);
       continue;
     }
+    if (strcmp(names[count], GDEFCORE_SETTING_LANGUAGE_HOSTS) == 0 &&
+        !hosts_are_ours(value, value_n, host_ours, host_user)) {
+      foreign = 1;
+    }
     owned[count] = value;
     changes[count].size = sizeof changes[count];
     changes[count].name = names[count];
@@ -5790,13 +5834,22 @@ static int settings_write(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request
     changes[count].value_len = value_n;
     count += 1;
   }
-  rc = gdefcore_settings_save(catalog, request, key, strlen(key),
-      version[0] != '\0' ? version : NULL, changes, count, &written, &message,
-      &message_len);
+  rc = GDEFCORE_ERR_INVALID;
+  if (!foreign) {
+    rc = gdefcore_settings_save(catalog, request, key, strlen(key),
+        version[0] != '\0' ? version : NULL, changes, count, &written, &message,
+        &message_len);
+  }
   for (i = 0; i < count; i++) {
     wipe(owned[i], changes[i].value_len);
     free(owned[i]);
     free(names[i]);
+  }
+  /* A language served at another site's host would send visitors there. */
+  if (foreign) {
+    say(catalog, request, GDEFCORE_MESSAGE_ERROR,
+        "A language host is not one this site answers to. Nothing was saved.");
+    return redirect_to(out, path);
   }
   /* Post, redirect, message: the page the redirect lands on is the form again,
    * drawn fresh against the version that is stored now, with what happened. */
@@ -5821,6 +5874,7 @@ static int settings_route(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * ca
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * session, size_t session_len, GDEFCORE_Routes * routes,
     const char * method, const char * path, const char * body, size_t body_len,
+    GDEFWEB_Host_Ours_Fn host_ours, void * host_user,
     struct GDEFWEB_Admin_Reply * out) {
   char module[130];
   char group[130];
@@ -5845,7 +5899,7 @@ static int settings_route(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * ca
         session_len, path, key, out);
   } else {
     rc = settings_write(catalog, request, keyring, root, root_len, session,
-        session_len, path, key, body, body_len, out);
+        session_len, path, key, body, body_len, host_ours, host_user, out);
   }
   /* A principal who may not edit settings is told what an unknown page is. */
   return rc == -2 ? unknown_admin(method, out) : rc;
@@ -9281,7 +9335,8 @@ int gdefweb_admin_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * method, const char * path, const char * session,
     const char * body, size_t body_len, const char * ctype,
-    struct GDEFWEB_Admin_Reply * out) {
+    struct GDEFWEB_Admin_Reply * out, GDEFWEB_Host_Ours_Fn host_ours,
+    void * host_user) {
   unsigned char raw[768];
   size_t raw_n = 0;
   int is_get;
@@ -9391,7 +9446,8 @@ int gdefweb_admin_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
   } else if (strcmp(path, "/admin/settings") == 0 ||
              starts_with(path, "/admin/settings/")) {
     rc = settings_route(alloc, catalog, request, keyring, root, root_len,
-        (const char *)raw, raw_n, routes, method, path, body, body_len, out);
+        (const char *)raw, raw_n, routes, method, path, body, body_len,
+        host_ours, host_user, out);
   } else if (strcmp(path, "/admin/templates") == 0 ||
              starts_with(path, "/admin/templates/")) {
     /* The editor decides per template; whether there is an editor at all is
