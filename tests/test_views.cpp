@@ -187,6 +187,28 @@ class ViewsAdmin : public Edge {
                                "&col1_field=course&format=table&limit=25";
 };
 
+/* French for a request that says `where`, and links that say it. */
+GDEFCORE_Result DetectWhere(GDEFCORE_Language_Call * call, void * user) {
+  char value[16];
+  size_t n = 0;
+  (void)user;
+  if (gdefcore_language_call_parameter(
+          call, "where", 5, value, sizeof value, &n)) {
+    gdefcore_language_report_tag(call, "fr", 2);
+  }
+  return GDEFCORE_OK;
+}
+
+GDEFCORE_Result LinkWhere(const GDEFCORE_Language_Call * call,
+    const char * tag, size_t tag_len, GDEFCORE_Language_Reference * reference,
+    void * user) {
+  (void)call;
+  (void)tag;
+  (void)user;
+  return gdefcore_language_reference_set_parameter(
+      reference, "where", 5, "a b", tag_len > 0 ? 3 : 0);
+}
+
 }  // namespace
 
 TEST_F(ViewsAdmin, AnEditorBuildsAViewAndItsPublicPageShowsTheRowsThePrincipalMaySee) {
@@ -359,6 +381,40 @@ TEST_F(ViewsAdmin, APagerAndAFilterFormKeepTheVisitorsLanguage) {
       << page.body;
   EXPECT_TRUE(Has(page.body,
       "href=\"/v/small?c=a%26b&amp;page=2&amp;language=fr\""))
+      << page.body;
+  gdefcore_catalog_destroy(catalog);
+}
+
+TEST_F(ViewsAdmin, AFilterFormDoesNotEncodeAQueryValueTwice) {
+  Open();
+  Recipe("Soup", "a");
+  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe"
+                               "&condition=%28%3D+field.course+%24c%29&col0_field=title"
+                               "&arg0_name=c&arg0_source=exposed&arg0_fixed=a"
+                               "&format=table&limit=2").status);
+  GDEFCORE_Catalog * catalog = Catalog();
+  Languages(catalog, "en fr");
+  UseHost();
+  GDEFCORE_Language_Method m;
+  memset(&m, 0, sizeof m);
+  m.size = sizeof m;
+  m.name = "host.where";
+  m.name_len = 10;
+  m.label = "Where";
+  m.detect = DetectWhere;
+  m.link = LinkWhere;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_settings_stage(cs, GDEFCORE_SETTING_LANGUAGE_METHODS,
+          strlen(GDEFCORE_SETTING_LANGUAGE_METHODS), "host.where", 10, NULL));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
+  gdefcore_changeset_destroy(cs);
+  const Reply page = Get("/v/small?where=x", ada_);
+  ASSERT_EQ(200, page.status) << page.raw;
+  EXPECT_TRUE(Has(page.body, "<input type=\"hidden\" name=\"where\" "
+                             "value=\"a b\">"))
       << page.body;
   gdefcore_catalog_destroy(catalog);
 }

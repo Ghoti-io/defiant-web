@@ -41,6 +41,18 @@ const char kLayout[] =
     "<div class=\"main\"><%= region(\"main\") %></div>"
     "<div class=\"side\"><%= region(\"side\") %></div>";
 
+/* Consults a header only for a French path, which only a switcher's trial of
+ * an English page asks about. */
+GDEFCORE_Result DetectFrenchPath(GDEFCORE_Language_Call * call, void * user) {
+  size_t n = 0;
+  const char * path = gdefcore_language_call_path(call, &n);
+  (void)user;
+  if (std::string(path, n).rfind("/fr/", 0) == 0) {
+    gdefcore_language_report_vary(call, "X-Trial", 7);
+  }
+  return GDEFCORE_OK;
+}
+
 class Language : public Edge {
  protected:
   char id_[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -194,6 +206,36 @@ class Language : public Edge {
 
   Reply Switch(const std::string & cookie, const std::string & body) {
     return PostRaw("/language", cookie, body);
+  }
+
+  /* ada, who may now edit the settings. */
+  std::string Editor() {
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant(catalog_, "admin", 5,
+            GDEFCORE_SETTINGS_EDIT_LABEL, strlen(GDEFCORE_SETTINGS_EDIT_LABEL),
+            "core.role", 9));
+    return CookieLine(Login("ada", "secret"));
+  }
+
+  /* Post @p fields to the language settings form, as it was just drawn. */
+  Reply SaveLanguage(const std::string & cookie, const std::string & fields) {
+    const Reply form = Get("/admin/settings/core/language", cookie);
+    EXPECT_EQ(200, form.status) << form.raw;
+    return PostForm("/admin/settings/core/language", cookie,
+        "token=" + InputValue(form.body, "token", 0) + "&version=" +
+            InputValue(form.body, "version", 0) + fields);
+  }
+
+  std::string Setting(const char * name) {
+    char * v = NULL;
+    size_t n = 0;
+    if (gdefcore_settings_get(catalog_, name, strlen(name), &v, &n, NULL) !=
+        GDEFCORE_OK) {
+      return "<invalid>";
+    }
+    std::string out(v, n);
+    gdefcore_text_free(catalog_, v);
+    return out;
   }
 
   static bool NotFound(const Reply & reply) {
@@ -367,6 +409,18 @@ TEST_F(Language, ASignedInPersonSavesAPreferenceOfTheirOwn) {
   EXPECT_NE(std::string::npos,
       form.body.find("<option value=\"fr\" selected>"))
       << form.body;
+  /* Somebody with no admin page is not sent to one. */
+  GDEFCORE_Keyring * keyring =
+      gdefcore_inst_tenant_keyring(inst_, id_, strlen(id_));
+  char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char account[GDEFCORE_PUBLIC_ID_LEN + 1];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_account_create(catalog_, keyring, root_, sizeof root_, "bea", 3,
+          "secret", 6, principal, account));
+  const Reply plain =
+      Get("/account/language", CookieLine(Login("bea", "secret")));
+  EXPECT_NE(std::string::npos, plain.body.find("<a href=\"/\">Home</a>"))
+      << plain.body;
   /* Every admin page leads there, beside Sign out. */
   EXPECT_NE(std::string::npos,
       Get("/admin", cookie).body.find("href=\"/account/language\""));
@@ -479,6 +533,134 @@ TEST_F(Language, ASignedInSwitchCarriesATokenAndSavesThePreference) {
   Shows(Get("/hello-title", cookie), "fr", "/hello-title", "/fr/hello-title");
 }
 
+TEST_F(Language, TheChoiceIsACookieOfThisSiteUnderEitherTransport) {
+  Languages(catalog_, "en fr");
+  Methods("core.url_prefix core.cookie core.browser");
+  for (const bool plain : {false, true}) {
+    const std::string name = plain ? "lang" : "__Host-lang";
+    if (plain) {
+      GDEFWEB_Server_Options options;
+      gdefweb_server_options_default(&options);
+      options.transport = GDEFWEB_COOKIE_TRANSPORT_PLAIN_LOOPBACK;
+      gdefweb_server_destroy(server_);
+      server_ = NULL;
+      ListenWith(NULL, &options);
+    }
+    const Reply moved = Switch("", "language=fr&to=%2Fhello-title");
+    ASSERT_EQ(303, moved.status) << moved.raw;
+    EXPECT_EQ(name + "=fr;" + (plain ? "" : " Secure;") +
+                  " HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000",
+        SetCookieLine(moved, name.c_str()));
+    const Reply page =
+        Get("/hello-title", "Cookie: " + name + "=fr\r\n");
+    Shows(page, "fr", "/hello-title", "/fr/hello-title");
+  }
+}
+
+TEST_F(Language, ASwitcherForAVisitorWhoAlreadyChoseOffersTheOthers) {
+  Languages(catalog_, "en fr");
+  PlaceSwitcher();
+  Methods("core.cookie core.url_prefix");
+  const Reply page = Get("/hello-title", "Cookie: __Host-lang=fr\r\n");
+  Shows(page, "fr", "/hello-title", "/fr/hello-title");
+  const std::string offered = Switcher(page);
+  EXPECT_NE(std::string::npos, offered.find("value=\"en\"")) << offered;
+  EXPECT_EQ(std::string::npos, offered.find("value=\"fr\"")) << offered;
+}
+
+TEST_F(Language, VaryNamesWhatOnlyTheSwitcherConsulted) {
+  Languages(catalog_, "en fr");
+  PlaceSwitcher();
+  UseHost();
+  GDEFCORE_Language_Method m;
+  memset(&m, 0, sizeof m);
+  m.size = sizeof m;
+  m.name = "host.trial";
+  m.name_len = 10;
+  m.label = "Trial";
+  m.detect = DetectFrenchPath;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_host_add_language_method(host_, &m));
+  Methods("host.trial core.url_prefix");
+  const Reply page = Get("/en/hello-title", "");
+  ASSERT_EQ(200, page.status) << page.raw;
+  EXPECT_EQ("X-Trial", HeaderValue(page, "Vary")) << page.raw;
+}
+
+TEST_F(Language, TheMethodTableKeepsTheOrderShownAndEveryRow) {
+  Languages(catalog_, "en fr");
+  const std::string cookie = Editor();
+  /* Two share a number and two have none. */
+  Reply page = SaveLanguage(cookie,
+      "&m.rows=core.query+core.url_prefix+core.browser+core.cookie"
+      "&m.on.core.query=on&m.on.core.url_prefix=on&m.on.core.browser=on"
+      "&m.on.core.cookie=on&m.order.core.url_prefix=1"
+      "&m.order.core.browser=1&m.order.core.cookie=");
+  ASSERT_NE(std::string::npos, page.body.find("Saved.")) << page.body;
+  EXPECT_EQ("core.url_prefix core.browser core.query core.cookie",
+      Setting(GDEFCORE_SETTING_LANGUAGE_METHODS));
+  /* A ticked row after many others is not lost. */
+  std::string rows = "&m.rows=";
+  for (int i = 0; i < 80; i++) {
+    rows += "x.m" + std::to_string(i) + "+";
+  }
+  page = SaveLanguage(cookie, rows + "core.query&m.on.core.query=on");
+  ASSERT_NE(std::string::npos, page.body.find("Saved.")) << page.body;
+  EXPECT_EQ("core.query", Setting(GDEFCORE_SETTING_LANGUAGE_METHODS));
+}
+
+/* A tenant with a name of its own, beside another. */
+class NamedLanguageHosts : public Language {
+ protected:
+  void Tenant() override {
+    Listen(NULL);
+    char other[GDEFCORE_PUBLIC_ID_LEN + 1];
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_inst_tenant_create(inst_, "alpha.example", 13, "", 0, id_));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_inst_tenant_create(inst_, "beta.example", 12, "", 0, other));
+    InstallKit(id_);
+    Publish(id_, "hello-title", "Hello Title");
+  }
+
+  Reply At(const std::string & cookie, const char * method, const char * path,
+      const std::string & body) {
+    std::string extra = cookie;
+    if (!body.empty()) {
+      extra += "Origin: http://alpha.example\r\n"
+               "Content-Type: application/x-www-form-urlencoded\r\n";
+    }
+    return Ask(Req(method, path, "alpha.example", extra.c_str(),
+                   body.empty() ? NULL : body.c_str()),
+        20000);
+  }
+};
+
+TEST_F(NamedLanguageHosts, ATenantCannotNameAnotherTenantsHost) {
+  Languages(catalog_, "en fr");
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_grant(catalog_, "admin", 5, GDEFCORE_SETTINGS_EDIT_LABEL,
+          strlen(GDEFCORE_SETTINGS_EDIT_LABEL), "core.role", 9));
+  const std::string cookie = CookieLine(
+      At("", "POST", "/login", "username=ada&password=secret"));
+  auto save = [&](const char * hosts) {
+    const Reply form = At(cookie, "GET", "/admin/settings/core/language", "");
+    EXPECT_EQ(200, form.status) << form.raw;
+    const Reply sent = At(cookie, "POST", "/admin/settings/core/language",
+        "token=" + InputValue(form.body, "token", 0) + "&version=" +
+            InputValue(form.body, "version", 0) +
+            "&s.core.language_hosts=" + hosts);
+    EXPECT_EQ(303, sent.status) << sent.raw;
+    return At(cookie, "GET", "/admin/settings/core/language", "");
+  };
+  const Reply foreign = save("en%3Dbeta.example");
+  EXPECT_NE(std::string::npos,
+      foreign.body.find("is not one this site answers to"))
+      << foreign.body;
+  EXPECT_EQ("", Setting(GDEFCORE_SETTING_LANGUAGE_HOSTS));
+  const Reply own = save("en%3Dalpha.example");
+  EXPECT_NE(std::string::npos, own.body.find("Saved.")) << own.body;
+}
+
 /* The default tenant, which answers to two names. */
 class LanguageHosts : public Language {
  protected:
@@ -517,6 +699,16 @@ TEST_F(LanguageHosts, ALanguageIsServedAtItsOwnHostAndLinkedThere) {
       page.body.find("is not one this site answers to"))
       << page.body;
   EXPECT_EQ(std::string::npos, page.body.find("other.example")) << page.body;
+  /* The core parts the pairs at a tab or a line end too. */
+  for (const char * gap : {"%09", "%0A", "%0D%0A"}) {
+    const std::string hosts =
+        std::string("en%3Dsite.example") + gap + "fr%3Dother.example";
+    page = save(hosts.c_str());
+    EXPECT_NE(std::string::npos,
+        page.body.find("is not one this site answers to"))
+        << gap << page.body;
+    EXPECT_EQ("", Setting(GDEFCORE_SETTING_LANGUAGE_HOSTS)) << gap;
+  }
   page = save("fr%3Dfr.site.example");
   EXPECT_NE(std::string::npos, page.body.find("default language"))
       << page.body;
@@ -529,6 +721,26 @@ TEST_F(LanguageHosts, ALanguageIsServedAtItsOwnHostAndLinkedThere) {
   /* A prefix wins over the default language's host. */
   Shows(At("site.example", "/fr/hello-title"), "fr", "/fr/hello-title",
       "https://fr.site.example/hello-title");
+}
+
+TEST_F(LanguageHosts, AnotherHostIsOfferedOnlyForWhatItShowsWithoutCookies) {
+  Languages(catalog_, "en fr");
+  PlaceSwitcher();
+  const std::string cookie = Editor();
+  Methods("core.cookie core.browser core.subdomain");
+  const Reply saved = SaveLanguage(
+      cookie, "&s.core.language_hosts=en%3Dsite.example+fr%3Dfr.site.example");
+  ASSERT_NE(std::string::npos, saved.body.find("Saved.")) << saved.body;
+  auto at = [this](const char * headers) {
+    return Switcher(
+        Ask(Req("GET", "/hello-title", "site.example", headers, NULL), 20000));
+  };
+  /* The other host asks the browser before its name: the cookie a form would
+   * set here never gets there. */
+  EXPECT_EQ("", at("Accept-Language: en\r\n"));
+  EXPECT_EQ("", at("Accept-Language: en\r\nCookie: __Host-lang=en\r\n"));
+  /* With nothing above its name, it is French there. */
+  EXPECT_NE(std::string::npos, at("").find("value=\"fr\""));
 }
 
 }  // namespace

@@ -1667,12 +1667,11 @@ static int language_cookie_line(const GDEFWEB_Server * server,
  * when the site declares none such. */
 static GDEFCORE_Result declared_language(GDEFCORE_Catalog * catalog,
     const char * tag, char out[GDEFCORE_LANGUAGE_TAG_SIZE]) {
-  char * list = NULL;
+  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
   size_t n = 0;
   size_t at = 0;
   size_t want = strlen(tag);
-  GDEFCORE_Result rc = gdefcore_settings_get(catalog, GDEFCORE_SETTING_LANGUAGES,
-      strlen(GDEFCORE_SETTING_LANGUAGES), &list, &n, NULL);
+  GDEFCORE_Result rc = gdefcore_language_declared(catalog, list, &n);
   out[0] = '\0';
   while (rc == GDEFCORE_OK && at < n) {
     size_t end = at;
@@ -1687,7 +1686,6 @@ static GDEFCORE_Result declared_language(GDEFCORE_Catalog * catalog,
     }
     at = end + 1;
   }
-  gdefcore_text_free(catalog, list);
   return rc;
 }
 
@@ -1888,7 +1886,9 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
   struct Extra lang;
   struct SwitchToken signer;
   GDEFCORE_Language_Input input;
-  char vary[GDEFCORE_LANGUAGE_VARY_MAX * (GDEFCORE_LANGUAGE_VARY_NAME_MAX + 2)];
+  /* The names the negotiation consulted, and those the switcher did. */
+  char vary[2 * GDEFCORE_LANGUAGE_VARY_MAX *
+            (GDEFCORE_LANGUAGE_VARY_NAME_MAX + 2)];
   char content_language[GDEFCORE_LANGUAGE_TAG_SIZE];
   const char * route = NULL;
   memset(&lang, 0, sizeof lang);
@@ -2231,7 +2231,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       span_eq(in.path, strlen(in.path), "/language")) {
     char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
     size_t tag_n = 0;
-    char to[2048];
+    char to[GDEFCORE_LANGUAGE_PATH_MAX + 1];
     size_t to_n = 0;
     size_t who_n = 0;
     GDEFCORE_Language_Input input;

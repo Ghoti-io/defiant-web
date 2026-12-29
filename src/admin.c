@@ -5699,7 +5699,9 @@ static int hosts_are_ours(const char * value, size_t n,
     char name[256];
     size_t len = 0;
     int seen = 0;
-    for (; at < n && value[at] != ' '; at++) {
+    /* The pairs part where the core parts them. */
+    for (; at < n && value[at] != ' ' && value[at] != '\t' &&
+           value[at] != '\r' && value[at] != '\n'; at++) {
       char c = value[at];
       if (!seen) {
         seen = c == '=';
@@ -5733,12 +5735,11 @@ static int hosts_are_ours(const char * value, size_t n,
  * table, or memory ran out. */
 static char * composed_methods(const char * body, size_t body_len,
     size_t * out_n) {
-  enum { kRows = 64 };
-  struct {
+  struct Row {
     const char * name;
     size_t len;
     unsigned long order;
-  } row[kRows];
+  } * row;
   size_t n = 0;
   char * rows = NULL;
   size_t rows_n = 0;
@@ -5749,7 +5750,13 @@ static char * composed_methods(const char * body, size_t body_len,
   if (form_field_alloc(body, body_len, "m.rows", 0, &rows, &rows_n) != 0) {
     return NULL;
   }
-  while (at < rows_n && n < kRows) {
+  /* Each row is a name and the space before the next. */
+  row = (struct Row *)malloc((rows_n / 2 + 1) * sizeof *row);
+  if (row == NULL) {
+    free(rows);
+    return NULL;
+  }
+  while (at < rows_n) {
     size_t from;
     size_t len;
     char field[200];
@@ -5802,6 +5809,7 @@ static char * composed_methods(const char * body, size_t body_len,
     out[used] = '\0';
     *out_n = used;
   }
+  free(row);
   free(rows);
   return out;
 }
@@ -6106,8 +6114,9 @@ int gdefweb_admin_language_page(const GDEFWEB_Allocator * alloc,
   char who[GDEFCORE_PUBLIC_ID_LEN + 1];
   size_t who_n = 0;
   const char * principal = gdefcore_request_principal(request, &who_n);
-  char * list = NULL;
+  char list[GDEFCORE_LANGUAGE_LIST_SIZE];
   size_t list_n = 0;
+  char landing[64];
   size_t at = 0;
   char * token;
   int rc = -1;
@@ -6118,15 +6127,12 @@ int gdefweb_admin_language_page(const GDEFWEB_Allocator * alloc,
   who[GDEFCORE_PUBLIC_ID_LEN] = '\0';
   if (gdefcore_account_language_get(catalog, who, who_n, chosen, &chosen_n) !=
           GDEFCORE_OK ||
-      gdefcore_settings_get(catalog, GDEFCORE_SETTING_LANGUAGES,
-          strlen(GDEFCORE_SETTING_LANGUAGES), &list, &list_n, NULL) !=
-          GDEFCORE_OK) {
+      gdefcore_language_declared(catalog, list, &list_n) != GDEFCORE_OK) {
     return -1;
   }
   token = gdefweb_admin_sign(alloc, catalog, request, keyring, root, root_len,
       session, GDEFWEB_ACCOUNT_LANGUAGE_FORM);
   if (token == NULL) {
-    gdefcore_text_free(catalog, list);
     return -1;
   }
   memset(&page, 0, sizeof page);
@@ -6159,14 +6165,20 @@ int gdefweb_admin_language_page(const GDEFWEB_Allocator * alloc,
     }
     at = end + 1;
   }
+  /* Where sign-in would send them: an admin page only for one who has any. */
+  if (!gdefweb_nav_landing(catalog, request, landing, sizeof landing) ||
+      landing[0] == '\0') {
+    snprintf(landing, sizeof landing, "/");
+  }
   if (page_str(&page, "</select> <button type=\"submit\">Save</button></form>"
-                      "<p><a href=\"/admin\">Home</a></p>") == 0) {
+                      "<p><a href=\"") == 0 &&
+      page_esc(&page, landing, strlen(landing)) == 0 &&
+      page_str(&page, "\">Home</a></p>") == 0) {
     rc = take_page(&page, out);
   }
 done:
   page_free(&page);
   gcu_allocator_free(alloc, token);
-  gdefcore_text_free(catalog, list);
   return rc;
 }
 

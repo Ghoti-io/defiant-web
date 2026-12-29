@@ -1171,6 +1171,34 @@ static char * localized(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
  * when the request's links carry the language in it, each pair is a hidden
  * input.
  */
+static int hex_value(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* Take the percent escapes of a query's name or value, in place: the browser
+ * escapes what a form holds when it sends it. */
+static void unescaped(char * s) {
+  size_t at = 0;
+  size_t i;
+  for (i = 0; s[i] != '\0'; i++) {
+    int hi = s[i] == '%' ? hex_value(s[i + 1]) : -1;
+    int lo = hi < 0 ? -1 : hex_value(s[i + 2]);
+    if (lo >= 0) {
+      s[at++] = (char)(hi * 16 + lo);
+      i += 2;
+    } else {
+      s[at++] = s[i] == '+' ? ' ' : s[i];
+    }
+  }
+  s[at] = '\0';
+}
+
 static int form_open(struct Page * page, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * path) {
   char * to = localized(catalog, request, path);
@@ -1196,7 +1224,8 @@ static int form_open(struct Page * page, GDEFCORE_Catalog * catalog,
     value = strchr(query, '=');
     if (value != NULL) {
       *value++ = '\0';
-      /* A declared tag and a parameter name: neither holds an escape. */
+      unescaped(query);
+      unescaped(value);
       if (page_str(page, "<input type=\"hidden\"") != 0 ||
           attr(page, "name", query) != 0 || attr(page, "value", value) != 0 ||
           page_str(page, ">") != 0) {
