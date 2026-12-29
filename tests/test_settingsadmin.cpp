@@ -326,7 +326,7 @@ TEST_F(SettingsAdmin, TheSettingsPagesAreThereOnlyForWhoMayFollowTheirRoute) {
   EnableShop();
   Reply none = Get("/admin/nothing", cookie_);
   for (const char * path : {"/admin/settings", "/admin/settings/core", "/admin/settings/core/site",
-           "/admin/settings/shop", "/admin/settings/shop/limits"}) {
+           "/admin/settings/core/language", "/admin/settings/shop", "/admin/settings/shop/limits"}) {
     Reply refused = Get(path, cookie_);
     EXPECT_EQ(none.status, refused.status) << path;
     EXPECT_EQ(none.body, refused.body) << path;
@@ -340,7 +340,8 @@ TEST_F(SettingsAdmin, TheSettingsPagesAreThereOnlyForWhoMayFollowTheirRoute) {
   /* CONTROL: granted, the same URLs are pages, and the menu carries them. */
   GrantSettings();
   for (const char * path : {"/admin/settings", "/admin/settings/core", "/admin/settings/core/site",
-           "/admin/settings/shop", "/admin/settings/shop/limits", "/admin/settings/shop/keys"}) {
+           "/admin/settings/core/language", "/admin/settings/shop", "/admin/settings/shop/limits",
+           "/admin/settings/shop/keys"}) {
     Reply page = Get(path, cookie_);
     EXPECT_EQ(200, page.status) << path;
     EXPECT_NE(none.body, page.body) << path;
@@ -390,6 +391,25 @@ TEST_F(SettingsAdmin, AChangedTitleShowsOnTheNextPublicRequestAndNothingIsRebuil
   EXPECT_TRUE(Has(again, "value=\"Gadget &lt;Works&gt;\"")) << again;
   EXPECT_TRUE(ScansClean(done.body));
   ExpectSecurity(done);
+}
+
+TEST_F(SettingsAdmin, TheLanguagesAreEditedOnTheirOwnPageAndACollisionIsRefused) {
+  Open();
+  GrantSettings();
+  std::string page = Get("/admin/settings/core/language", cookie_).body;
+  EXPECT_TRUE(Has(page, "name=\"s.core.languages\"")) << page;
+  EXPECT_TRUE(Has(page, "name=\"s.core.language_methods\"")) << page;
+  EXPECT_TRUE(Has(page, "name=\"s.core.language_prefixes\"")) << page;
+  EXPECT_FALSE(Has(Get("/admin/settings/core/site", cookie_).body, "s.core.languages"));
+  Reply bad = PostForm("/admin/settings/core/language", cookie_,
+      Body(page, "&s.core.languages=" + Enc("en admin")));
+  EXPECT_TRUE(Has(bad.body, "message error")) << bad.body;
+  EXPECT_TRUE(Has(bad.body, "admin")) << bad.body;
+  page = Get("/admin/settings/core/language", cookie_).body;
+  Reply done = PostForm("/admin/settings/core/language", cookie_,
+      Body(page, "&s.core.languages=" + Enc("en fr")));
+  EXPECT_TRUE(Has(done.body, "<div class=\"message status\">Saved.</div>")) << done.body;
+  EXPECT_TRUE(Has(Decoded(done.body), "en fr")) << done.body;
 }
 
 TEST_F(SettingsAdmin, SavingWhatIsThereWritesNothingAndSaysSo) {
