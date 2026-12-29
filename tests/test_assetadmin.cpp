@@ -84,7 +84,7 @@ class AssetAdmin : public Edge {
   /* A page the server answers as it answers one that does not exist: the empty
    * page, with no heading. */
   static bool NotThere(const Reply & r) {
-    return r.status == 200 && r.body.find("<h1>") == std::string::npos;
+    return r.status == 404 && r.body == "Not found\n";
   }
 
   /* A signed-in person who holds only the roles named, by what the labels grant. */

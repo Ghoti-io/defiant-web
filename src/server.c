@@ -34,6 +34,7 @@
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/form.h>
 #include <ghoti.io/defiant-core/module.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/render.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/upload.h>
@@ -92,6 +93,12 @@ struct GDEFWEB_Server {
   int serving;
 };
 
+/* A header as a language method may ask for it: all of its lines in one. */
+struct InField {
+  char * name;
+  char * value;
+};
+
 struct InReq {
   char * method;
   char * path;
@@ -103,6 +110,9 @@ struct InReq {
   char * ctype;
   char * query;
   char * inm;
+  /* Every header but those that carry credentials. */
+  struct InField * fields;
+  size_t nfields;
   char * body;
   size_t body_len;
 };
@@ -687,11 +697,22 @@ static int origin_ok(const char * origin, const char * host) {
   }
   n = strlen(rest);
   host_n = strlen(host);
-  if (n < host_n || !ascii_eq(rest, host, host_n)) {
-    return 0;
+  if (strchr(host, ':') != NULL) {
+    /* An IPv6 address, which the key holds without the brackets an origin
+     * writes it in. */
+    if (n < host_n + 2 || rest[0] != '[' || rest[host_n + 1] != ']' ||
+        !ascii_eq(rest + 1, host, host_n)) {
+      return 0;
+    }
+    rest += host_n + 2;
+    n -= host_n + 2;
+  } else {
+    if (n < host_n || !ascii_eq(rest, host, host_n)) {
+      return 0;
+    }
+    rest += host_n;
+    n -= host_n;
   }
-  rest += host_n;
-  n -= host_n;
   if (n == 0) {
     return 1;
   }
@@ -1075,6 +1096,8 @@ struct Extra {
   const char * cache;
   const char * etag;
   const char * disposition;
+  const char * vary;
+  const char * content_language;
   int nosniff;
 };
 
@@ -1110,6 +1133,15 @@ static int reply_full(GDEFWEB_Server * server, GCU_Socket * sock, int status,
   }
   if (extra != NULL && extra->etag != NULL &&
       ghttp_headers_add(headers, "ETag", extra->etag) != GHTTP_OK) {
+    goto done;
+  }
+  if (extra != NULL && extra->vary != NULL &&
+      ghttp_headers_add(headers, "Vary", extra->vary) != GHTTP_OK) {
+    goto done;
+  }
+  if (extra != NULL && extra->content_language != NULL &&
+      ghttp_headers_add(headers, "Content-Language",
+          extra->content_language) != GHTTP_OK) {
     goto done;
   }
   if (extra != NULL && extra->nosniff &&
@@ -1176,6 +1208,106 @@ static char * copy_header(const GDEFWEB_Allocator * alloc, const GHTTP_Headers *
   return dup_n(alloc, value, strlen(value));
 }
 
+static void fields_free(const GDEFWEB_Allocator * alloc, struct InReq * in) {
+  size_t i;
+  for (i = 0; i < in->nfields; i++) {
+    mem_free(alloc, in->fields[i].name);
+    mem_free(alloc, in->fields[i].value);
+  }
+  mem_free(alloc, in->fields);
+  in->fields = NULL;
+  in->nfields = 0;
+}
+
+static int header_is(const char * name, size_t n, const char * want) {
+  return n == strlen(want) && ascii_eq(name, want, n);
+}
+
+/*
+ * Keep the request's headers for a language method to read, the lines of one
+ * name joined with ", " in order (RFC 9110, field order). Cookie is served
+ * from InReq::cookie, and the credentials are not kept at all.
+ */
+static int fields_keep(const GDEFWEB_Allocator * alloc, const GHTTP_Headers * h,
+    struct InReq * in) {
+  size_t count = ghttp_headers_count(h);
+  size_t i;
+  if (count == 0) {
+    return 0;
+  }
+  in->fields = (struct InField *)mem_alloc(alloc, count * sizeof *in->fields);
+  if (in->fields == NULL) {
+    return -1;
+  }
+  for (i = 0; i < count; i++) {
+    GHTTP_Field field;
+    size_t n;
+    size_t at;
+    if (ghttp_headers_at(h, i, &field) != GHTTP_OK) {
+      return -1;
+    }
+    n = strlen(field.name);
+    if (header_is(field.name, n, "cookie") ||
+        header_is(field.name, n, "authorization") ||
+        header_is(field.name, n, "proxy-authorization")) {
+      continue;
+    }
+    for (at = 0; at < in->nfields; at++) {
+      if (header_is(field.name, n, in->fields[at].name)) {
+        break;
+      }
+    }
+    if (at == in->nfields) {
+      char * name = dup_n(alloc, field.name, n);
+      char * value = dup_n(alloc, field.value, strlen(field.value));
+      if (name == NULL || value == NULL) {
+        mem_free(alloc, name);
+        mem_free(alloc, value);
+        return -1;
+      }
+      in->fields[at].name = name;
+      in->fields[at].value = value;
+      in->nfields += 1;
+    } else {
+      size_t old = strlen(in->fields[at].value);
+      size_t more = strlen(field.value);
+      char * joined = (char *)mem_alloc(alloc, old + 2 + more + 1);
+      if (joined == NULL) {
+        return -1;
+      }
+      memcpy(joined, in->fields[at].value, old);
+      memcpy(joined + old, ", ", 2);
+      memcpy(joined + old + 2, field.value, more + 1);
+      mem_free(alloc, in->fields[at].value);
+      in->fields[at].value = joined;
+    }
+  }
+  return 0;
+}
+
+/* The header lookup a language choice is given. */
+static int in_header(void * data, const char * name, size_t name_len,
+    const char ** value, size_t * value_len) {
+  const struct InReq * in = (const struct InReq *)data;
+  size_t i;
+  const char * found = NULL;
+  if (name_len == strlen("cookie") && ascii_eq(name, "cookie", name_len)) {
+    found = in->cookie[0] != '\0' ? in->cookie : NULL;
+  }
+  for (i = 0; found == NULL && i < in->nfields; i++) {
+    if (strlen(in->fields[i].name) == name_len &&
+        ascii_eq(name, in->fields[i].name, name_len)) {
+      found = in->fields[i].value;
+    }
+  }
+  if (found == NULL) {
+    return 0;
+  }
+  *value = found;
+  *value_len = strlen(found);
+  return 1;
+}
+
 static void in_free(const GDEFWEB_Allocator * alloc, struct InReq * in) {
   if (in->body != NULL && in->body_len > 0) {
     wipe(in->body, in->body_len);
@@ -1193,6 +1325,7 @@ static void in_free(const GDEFWEB_Allocator * alloc, struct InReq * in) {
   mem_free(alloc, in->ctype);
   mem_free(alloc, in->query);
   mem_free(alloc, in->inm);
+  fields_free(alloc, in);
   mem_free(alloc, in->body);
   memset(in, 0, sizeof *in);
 }
@@ -1326,6 +1459,9 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
   in->query = dup_n(server->alloc, query == NULL ? "" : query,
       query == NULL ? 0 : query_len);
   in->inm = copy_header(server->alloc, headers, "If-None-Match");
+  if (fields_keep(server->alloc, headers, in) != 0) {
+    goto done;
+  }
   in->body = body;
   in->body_len = body_len;
   body = NULL;
@@ -1516,6 +1652,11 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
   char session_value[1024];
   char set_line[1200];
   session_value[0] = '\0';
+  struct Extra lang;
+  char vary[GDEFCORE_LANGUAGE_VARY_MAX * (GDEFCORE_LANGUAGE_VARY_NAME_MAX + 2)];
+  char content_language[GDEFCORE_LANGUAGE_TAG_SIZE];
+  const char * route = NULL;
+  memset(&lang, 0, sizeof lang);
   peer_text(peer, peer_addr, sizeof peer_addr);
   snprintf(client, sizeof client, "%s", peer_addr);
   memset(&in, 0, sizeof in);
@@ -1667,6 +1808,64 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     reply(server, sock, 403, "Forbidden", "", 0, NULL, NULL, in.method, in.path,
         client);
     goto out;
+  }
+  /* The path the public pages are routed by: without its language's prefix,
+   * once negotiated. */
+  route = in.path;
+  if (span_eq(in.method, strlen(in.method), "GET") &&
+      !gdefcore_language_path_excluded(in.path, strlen(in.path))) {
+    GDEFCORE_Language_Input input;
+    GDEFCORE_Language_Choice choice;
+    memset(&input, 0, sizeof input);
+    input.size = sizeof input;
+    input.scheme = server->transport == GDEFWEB_COOKIE_TRANSPORT_SECURE
+        ? "https" : "http";
+    input.scheme_len = strlen(input.scheme);
+    input.host = key_src;
+    input.host_len = strlen(key_src);
+    /* The key named a tenant or a configured host, so it is one of ours. */
+    input.site_host = key;
+    input.site_host_len = key_len;
+    input.path = in.path;
+    input.path_len = strlen(in.path);
+    input.query = in.query;
+    input.query_len = strlen(in.query);
+    input.header = in_header;
+    input.header_data = &in;
+    input.session_cookie = cookie_name(server);
+    input.session_cookie_len = strlen(input.session_cookie);
+    memset(&choice, 0, sizeof choice);
+    choice.size = sizeof choice;
+    rc = gdefcore_language_negotiate(catalog, request, &input, &choice);
+    if (rc == GDEFCORE_ERR_INVALID) {
+      fixed_404(server, sock, in.method, in.path, client);
+      goto out;
+    }
+    if (rc != GDEFCORE_OK) {
+      reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
+          in.method, in.path, client);
+      goto out;
+    }
+    /* A prefix is taken off the front, so what is left ends where the path
+     * does. */
+    route = choice.path;
+    if (choice.nvary > 0) {
+      size_t at = 0;
+      size_t i;
+      for (i = 0; i < choice.nvary; i++) {
+        size_t n = strlen(choice.vary[i]);
+        if (i > 0) {
+          memcpy(vary + at, ", ", 2);
+          at += 2;
+        }
+        memcpy(vary + at, choice.vary[i], n);
+        at += n;
+      }
+      vary[at] = '\0';
+      lang.vary = vary;
+    }
+    memcpy(content_language, choice.tag, choice.tag_len + 1);
+    lang.content_language = content_language;
   }
   if (span_eq(in.method, strlen(in.method), "POST") &&
       span_eq(in.path, strlen(in.path), "/login")) {
@@ -1843,16 +2042,15 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     gcu_allocator_free(server->alloc, page.body);
     goto out;
   }
-  if (span_eq(in.method, strlen(in.method), "GET") && gdefweb_views_public_path(in.path)) {
+  if (span_eq(in.method, strlen(in.method), "GET") && gdefweb_views_public_path(route)) {
     /* A view's page: whoever is signed in sees the rows they may, anyone else
      * the rows that are public, through the same access filter. */
     struct GDEFWEB_Admin_Reply page;
-    struct Extra pub;
+    struct Extra pub = lang;
     memset(&page, 0, sizeof page);
-    memset(&pub, 0, sizeof pub);
     (void)gdefweb_admin_authenticated(catalog, request, keyring, server->root,
         sizeof server->root, session_value);
-    if (gdefweb_views_public(server->alloc, catalog, request, in.path, in.query, &page) != 0) {
+    if (gdefweb_views_public(server->alloc, catalog, request, route, in.query, &page) != 0) {
       reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL, in.method, in.path,
           client);
     } else {
@@ -1875,6 +2073,12 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
             in.body, in.body_len, in.ctype, &page) != 0) {
       reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
           in.method, in.path, client);
+    } else if (page.status == 404 && page.body == NULL &&
+        span_eq(in.method, strlen(in.method), "GET")) {
+      /* Byte for byte what a public path that is no page gets. */
+      struct Extra pub = {.csp = gdefweb_public_csp()};
+      reply_full(server, sock, 404, "Not Found", kFixed, strlen(kFixed), NULL,
+          "text/plain; charset=utf-8", in.method, in.path, client, NULL, &pub);
     } else {
       reply_ex(server, sock, page.status, page.reason, page.body, page.len, NULL,
           page.type, in.method, in.path, client, page.location);
@@ -1888,7 +2092,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     char * bytes = NULL;
     size_t bytes_n = 0;
     GDEFCORE_Routes * routes = NULL;
-    render_path(in.path, &page_path, &page_n);
+    render_path(route, &page_path, &page_n);
     /* A signed-in session is shown the messages it was left, if the layout
      * places the messages widget. */
     gdefweb_admin_bind_messages(catalog, request, keyring, server->root,
@@ -1913,8 +2117,8 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       gdefcore_routes_free(routes, err);
       /* A module's route answers a path with its slash; an alias is spelled
        * without. The route is asked first. */
-      rc = gdefcore_render_page(catalog, routes, request, in.path,
-          strlen(in.path), GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n);
+      rc = gdefcore_render_page(catalog, routes, request, route,
+          strlen(route), GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n);
       if (rc != GDEFCORE_OK && rc != GDEFCORE_ERR_OOM) {
         rc = gdefcore_render_page(catalog, routes, request, page_path, page_n,
             GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n);
@@ -1924,18 +2128,22 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
           GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n);
     }
     gdefcore_routes_destroy(routes);
-    if (rc == GDEFCORE_ERR_OOM) {
-      reply(server, sock, 500, "Internal Server Error", "", 0, NULL,
-          "text/html; charset=utf-8", in.method, in.path, client);
-    } else if (rc != GDEFCORE_OK) {
-      reply(server, sock, 200, "OK", "", 0, NULL, "text/html; charset=utf-8",
-          in.method, in.path, client);
-    } else {
-      struct Extra pub;
-      memset(&pub, 0, sizeof pub);
+    {
+      struct Extra pub = lang;
       pub.csp = gdefweb_public_csp();
-      reply_full(server, sock, 200, "OK", bytes, bytes_n, NULL,
-          "text/html; charset=utf-8", in.method, in.path, client, NULL, &pub);
+      /* A page that drew nothing is no page. */
+      if (rc == GDEFCORE_OK && bytes_n > 0) {
+        reply_full(server, sock, 200, "OK", bytes, bytes_n, NULL,
+            "text/html; charset=utf-8", in.method, in.path, client, NULL, &pub);
+      } else if (rc == GDEFCORE_OK || rc == GDEFCORE_ERR_INVALID) {
+        /* No page is at that path, or none the visitor may see. */
+        reply_full(server, sock, 404, "Not Found", kFixed, strlen(kFixed),
+            NULL, "text/plain; charset=utf-8", in.method, in.path, client,
+            NULL, &pub);
+      } else {
+        reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
+            in.method, in.path, client);
+      }
     }
     gdefcore_text_free(catalog, bytes);
     goto out;

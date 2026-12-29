@@ -6057,15 +6057,12 @@ static int nav_splice(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalo
 }
 
 int unknown_admin(const char * method, struct GDEFWEB_Admin_Reply * out) {
-  if (strcmp(method, "GET") == 0) {
-    out->status = 200;
-    out->reason = "OK";
-    out->type = "text/html; charset=utf-8";
-  } else {
-    out->status = 404;
-    out->reason = "Not Found";
-    out->type = "text/plain; charset=utf-8";
-  }
+  /* What a path nothing answers gets: the server writes the body of a GET's,
+   * as it does for such a path. */
+  (void)method;
+  out->status = 404;
+  out->reason = "Not Found";
+  out->type = "text/plain; charset=utf-8";
   out->body = NULL;
   out->len = 0;
   return 0;

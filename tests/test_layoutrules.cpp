@@ -118,7 +118,7 @@ class LayoutRules : public Edge {
   }
 
   static bool NotThere(const Reply & r) {
-    return r.status == 200 && r.body.find("<h1>") == std::string::npos;
+    return r.status == 404 && r.body == "Not found\n";
   }
 
   Reply Page() { return Get("/admin/layout-rules", ada_); }

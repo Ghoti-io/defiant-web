@@ -85,7 +85,9 @@ TEST_F(Tenants, HostSelects) {
       EXPECT_TRUE(Has(mine.body, i == 0 ? "Alpha Title" : "Beta Title"));
       EXPECT_FALSE(Has(mine.body, other == 0 ? "Alpha Title" : "Beta Title"));
       /* The other tenant's alias names nothing here. */
-      EXPECT_EQ(0u, theirs.body.size()) << hosts[i] << aliases[other];
+      EXPECT_EQ(404, theirs.status) << hosts[i] << aliases[other];
+      EXPECT_EQ(std::string("Not found\n"), theirs.body)
+          << hosts[i] << aliases[other];
       /* The front page is this tenant's. */
       Reply front = GetAt(hosts[i], "/", std::string());
       EXPECT_TRUE(Has(front.body, i == 0 ? "Alpha Title" : "Beta Title"));

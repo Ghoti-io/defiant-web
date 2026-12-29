@@ -40,7 +40,10 @@
 #include "nav.h"
 
 #include <ghoti.io/defiant-core/access.h>
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/message.h>
+#include <ghoti.io/defiant-core/negotiate.h>
+#include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/view.h>
 
 #include <stdio.h>
@@ -1120,10 +1123,132 @@ static void query_value(const char * query, const char * name, char * out, size_
   }
 }
 
-static int html_head(struct Page * page, const char * title) {
-  return page_str(page, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-                        "<title>") != 0 ||
+/* <head>, in the language the request is shown in. */
+static int html_head(struct Page * page, const char * lang,
+    const char * title) {
+  return page_str(page, "<!doctype html><html") != 0 ||
+         attr(page, "lang", lang) != 0 ||
+         page_str(page, "><head><meta charset=\"utf-8\"><title>") != 0 ||
          page_esc(page, title, strlen(title)) != 0 || page_str(page, "</title></head><body>") != 0;
+}
+
+/* Append @p n bytes of @p s percent-encoded, all but the unreserved ones. */
+static int url_encoded(struct Page * page, const char * s, size_t n) {
+  static const char hex[] = "0123456789ABCDEF";
+  size_t i;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    char out[4] = {(char)c, '\0', '\0', '\0'};
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+            c == '~')) {
+      out[0] = '%';
+      out[1] = hex[c >> 4];
+      out[2] = hex[c & 15];
+    }
+    if (page_str(page, out) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* @p ref written as a link of the request, to be freed with
+ * gdefcore_text_free(). NULL when there is no memory for it. */
+static char * localized(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    const char * ref) {
+  char * out = NULL;
+  size_t n = 0;
+  if (gdefcore_language_link(catalog, request, NULL, ref, strlen(ref), NULL, 0,
+          &out, &n) != GDEFCORE_OK) {
+    return NULL;
+  }
+  return out;
+}
+
+/*
+ * The values form's opening tag. Submitting a GET form replaces the query, so
+ * when the request's links carry the language in it, each pair is a hidden
+ * input.
+ */
+static int form_open(struct Page * page, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * path) {
+  char * to = localized(catalog, request, path);
+  char * query;
+  int rc = -1;
+  if (to == NULL) {
+    return -1;
+  }
+  query = strchr(to, '?');
+  if (query != NULL) {
+    *query++ = '\0';
+  }
+  if (page_str(page, "<form method=\"get\"") != 0 ||
+      attr(page, "action", to) != 0 || page_str(page, ">") != 0) {
+    goto done;
+  }
+  while (query != NULL && *query != '\0') {
+    char * next = strchr(query, '&');
+    char * value;
+    if (next != NULL) {
+      *next++ = '\0';
+    }
+    value = strchr(query, '=');
+    if (value != NULL) {
+      *value++ = '\0';
+      /* A declared tag and a parameter name: neither holds an escape. */
+      if (page_str(page, "<input type=\"hidden\"") != 0 ||
+          attr(page, "name", query) != 0 || attr(page, "value", value) != 0 ||
+          page_str(page, ">") != 0) {
+        goto done;
+      }
+    }
+    query = next;
+  }
+  rc = 0;
+done:
+  gdefcore_text_free(catalog, to);
+  return rc;
+}
+
+/* One pager link: the view with what the visitor chose, at page @p number. */
+static int pager_link(struct Page * page, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * path,
+    const GDEFCORE_View_Param * params, size_t n_params, unsigned long number,
+    const char * label) {
+  struct Page ref;
+  char tail[32];
+  char * to = NULL;
+  size_t i;
+  int rc = -1;
+  memset(&ref, 0, sizeof ref);
+  ref.alloc = page->alloc;
+  if (page_str(&ref, path) != 0) {
+    goto done;
+  }
+  for (i = 0; i < n_params; i++) {
+    if (page_str(&ref, i == 0 ? "?" : "&") != 0 ||
+        url_encoded(&ref, params[i].name, params[i].name_len) != 0 ||
+        page_str(&ref, "=") != 0 ||
+        url_encoded(&ref, params[i].value, params[i].value_len) != 0) {
+      goto done;
+    }
+  }
+  snprintf(tail, sizeof tail, "%cpage=%lu", n_params == 0 ? '?' : '&', number);
+  if (page_str(&ref, tail) != 0) {
+    goto done;
+  }
+  to = localized(catalog, request, ref.p);
+  if (to == NULL || page_str(page, "<a href=\"") != 0 ||
+      page_esc(page, to, strlen(to)) != 0 || page_str(page, "\">") != 0 ||
+      page_str(page, label) != 0 || page_str(page, "</a>") != 0) {
+    goto done;
+  }
+  rc = 0;
+done:
+  gdefcore_text_free(catalog, to);
+  page_free(&ref);
+  return rc;
 }
 
 int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
@@ -1231,7 +1356,22 @@ int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
     return 0;
   }
   total = gdefcore_view_result_total(result);
-  if (html_head(&page, name) != 0 || page_str(&page, "<h1>") != 0 ||
+  {
+    char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+    size_t lang_n = 0;
+    const char * set = gdefcore_request_language(request, &lang_n);
+    if (set != NULL && lang_n > 0 && lang_n < sizeof lang) {
+      memcpy(lang, set, lang_n);
+    } else if (gdefcore_language_default(catalog, lang, &lang_n) !=
+               GDEFCORE_OK) {
+      goto fail;
+    }
+    lang[lang_n] = '\0';
+    if (html_head(&page, lang, name) != 0) {
+      goto fail;
+    }
+  }
+  if (page_str(&page, "<h1>") != 0 ||
       page_esc(&page, name, strlen(name)) != 0 || page_str(&page, "</h1>") != 0) {
     goto fail;
   }
@@ -1248,7 +1388,7 @@ int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
       memcpy(key, a->name, a->name_len);
       key[a->name_len] = '\0';
       query_value(query, key, cur, sizeof cur);
-      if (!opened && page_str(&page, "<form method=\"get\">") != 0) {
+      if (!opened && form_open(&page, catalog, request, path) != 0) {
         goto fail;
       }
       opened = 1;
@@ -1321,36 +1461,14 @@ int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
   }
   /* Paging: plain links that keep what the visitor chose. */
   if (total > limit) {
-    char link[512];
-    char kept[384];
-    size_t kn = 0;
-    kept[0] = '\0';
-    for (i = 0; i < n_params; i++) {
-      /* the value is encoded by the page's own escaping of the whole href */
-      kn += (size_t)snprintf(kept + kn, sizeof kept - kn, "%s%s=%s", kn > 0 ? "&" : "",
-          params[i].name, params[i].value);
-      if (kn >= sizeof kept) {
-        kn = sizeof kept - 1;
-        break;
-      }
-    }
-    if (page_no > 1) {
-      snprintf(link, sizeof link, "/v/%s?%s%spage=%lu", name, kept, kn > 0 ? "&" : "", page_no - 1);
-      if (page_str(&page, "<p><a href=\"") != 0 || page_esc(&page, link, strlen(link)) != 0 ||
-          page_str(&page, "\">Previous</a>") != 0) {
-        goto fail;
-      }
-    } else if (page_str(&page, "<p>") != 0) {
-      goto fail;
-    }
-    if (page_no * limit < total) {
-      snprintf(link, sizeof link, "/v/%s?%s%spage=%lu", name, kept, kn > 0 ? "&" : "", page_no + 1);
-      if (page_str(&page, " <a href=\"") != 0 || page_esc(&page, link, strlen(link)) != 0 ||
-          page_str(&page, "\">Next</a>") != 0) {
-        goto fail;
-      }
-    }
-    if (page_str(&page, "</p>") != 0) {
+    if (page_str(&page, "<p>") != 0 ||
+        (page_no > 1 && pager_link(&page, catalog, request, path, params,
+                            n_params, page_no - 1, "Previous") != 0) ||
+        (page_no * limit < total &&
+            ((page_no > 1 && page_str(&page, " ") != 0) ||
+                pager_link(&page, catalog, request, path, params, n_params,
+                    page_no + 1, "Next") != 0)) ||
+        page_str(&page, "</p>") != 0) {
       goto fail;
     }
   }

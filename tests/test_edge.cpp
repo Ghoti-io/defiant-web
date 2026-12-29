@@ -166,10 +166,11 @@ TEST_F(Edge, Alias) {
   miss_again = Ask(Req("GET", "/also-missing", "site.example", NULL, NULL), 15000);
   EXPECT_EQ(200, hit.status);
   EXPECT_NE(std::string::npos, hit.body.find("Hello Title"));
-  EXPECT_EQ(hit.status, miss.status);
-  EXPECT_EQ(0u, miss.body.size());
+  /* Every unknown path is the same fixed 404. */
+  EXPECT_EQ(404, miss.status);
+  EXPECT_EQ(std::string("Not found\n"), miss.body);
   EXPECT_EQ(miss.status, miss_again.status);
-  EXPECT_EQ(0u, miss_again.body.size());
+  EXPECT_EQ(miss.body, miss_again.body);
   ExpectSecurity(hit);
   ExpectSecurity(miss);
 }

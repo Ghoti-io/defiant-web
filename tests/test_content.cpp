@@ -169,7 +169,7 @@ class ContentAdmin : public Edge {
 
   /* A page the server answers as it answers one that does not exist. */
   static bool NotThere(const Reply & r) {
-    return r.status == 200 && r.body.find("<h1>") == std::string::npos;
+    return r.status == 404 && r.body == "Not found\n";
   }
 
   static std::string TokenOf(const std::string & page, const char * value) {

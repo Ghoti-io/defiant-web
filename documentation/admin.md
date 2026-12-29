@@ -81,7 +81,8 @@ published ones alone. A field that declares no
 target (a personal field's subject, for one) offers every kind of content. The
 list offered is bounded, and an id typed in is checked when the form is saved.
 
-Nothing here chooses a visitor's language: pages show the site's default. A
+The admin pages do not choose a language from the request (the public pages
+do; see [A visitor's language](running.md#a-visitors-language)). A
 list, a reference's label and the Files page show each value in that default
 language (the first tag of `core.languages`, `en` until changed), falling back
 to the record's own. The edit form is filled from, and saves to, the record's

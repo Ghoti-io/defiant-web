@@ -69,6 +69,31 @@ every address (`0.0.0.0` or `::`) needs the names too.
 while the server is listening, and `/ready` is 200 once an installation is
 attached.
 
+## A visitor's language
+
+A site that declares more than one language (`core.languages`) chooses one for
+each public page and view. The setting `core.language_methods` lists, in order,
+how it is asked; by default a prefix on the path (`/fr/about`) wins and
+otherwise the browser's `Accept-Language` does. A query parameter
+(`?language=fr`) and a cookie (`lang`) can be enabled. The methods, the
+prefixes and the settings' rules are in the core's documentation, under
+"Choosing a web request's language".
+
+Every declared language has a prefix, the default too, and `/fr` is the French
+front page. A negotiated response says which language it is in with
+`Content-Language`, and names in `Vary` what was consulted to choose it. Pages
+are still served `Cache-Control: no-store`.
+
+The links a page writes stay in the language of the request when its URL said
+which: menus, tabs, breadcrumbs, a view's pager and filter form, and any
+`url()` in a template. A link typed by hand into a template without `url()`, or
+into content, is not rewritten.
+
+The program's own pages have no prefixed form and are never negotiated:
+`/admin`, `/login`, `/logout`, `/language`, `/account`, `/assets`, `/files`,
+`/alive`, `/ready`, `/defiant.js` and `/defiant.css`. So `/fr/admin` is a 404,
+as is every path at which there is no page.
+
 ## The session cookie
 
 Signing in sets one cookie and nothing else holds a session. A server made with

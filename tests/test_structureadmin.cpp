@@ -62,7 +62,7 @@ class StructureAdmin : public Edge {
   }
 
   static bool NotThere(const Reply & r) {
-    return r.status == 200 && r.body.find("<h1>") == std::string::npos;
+    return r.status == 404 && r.body == "Not found\n";
   }
 
   std::string Page(const char * name, const std::string & cookie) {

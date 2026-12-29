@@ -30,6 +30,7 @@
 #include "edge_fixture.h"
 
 #include <ghoti.io/defiant-core/entity.h>
+#include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-storage/value.h>
 
@@ -145,7 +146,7 @@ class ViewsAdmin : public Edge {
   }
 
   static bool NotThere(const Reply & r) {
-    return r.status == 200 && r.body.find("<h1>") == std::string::npos;
+    return r.status == 404 && r.body == "Not found\n";
   }
 
   static std::string TokenOf(const std::string & page, const char * value) {
@@ -308,7 +309,8 @@ TEST_F(ViewsAdmin, AnArgumentNarrowsTheRowsFromTheUrlAndAPreviewTakesExampleValu
   Reply starters = Get("/v/bycourse?c=starter", ada_);
   EXPECT_TRUE(Has(starters.body, "<td>Soup</td>"));
   EXPECT_FALSE(Has(starters.body, "<td>Stew</td>"));
-  EXPECT_TRUE(Has(starters.body, "<form method=\"get\">")) << "an exposed argument is a form";
+  EXPECT_TRUE(Has(starters.body, "<form method=\"get\" action=\"/v/bycourse\">"))
+      << "an exposed argument is a form";
   /* A value that tries to be part of the condition is only a value. */
   Reply sly = Get("/v/bycourse?c=%22%29%20%28%3D%20field.title%20%22Soup", ada_);
   EXPECT_FALSE(Has(sly.body, "<td>Soup</td>")) << sly.body;
@@ -317,6 +319,48 @@ TEST_F(ViewsAdmin, AnArgumentNarrowsTheRowsFromTheUrlAndAPreviewTakesExampleValu
       "token=" + TokenOf(edit.body, "preview") + "&do=preview&p_c=starter");
   EXPECT_TRUE(Has(prev.body, "<td>Soup</td>")) << prev.body;
   EXPECT_FALSE(Has(prev.body, "<td>Stew</td>"));
+}
+
+TEST_F(ViewsAdmin, APagerAndAFilterFormKeepTheVisitorsLanguage) {
+  Open();
+  for (int i = 0; i < 3; i++) {
+    Recipe("Dish " + std::to_string(i), "a&b");
+  }
+  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe"
+                               "&condition=%28%3D+field.course+%24c%29&col0_field=title"
+                               "&arg0_name=c&arg0_source=exposed&arg0_fixed=main"
+                               "&format=table&limit=2").status);
+  GDEFCORE_Catalog * catalog = Catalog();
+  Languages(catalog, "en fr");
+  Reply page = Get("/fr/v/small?c=a%26b", ada_);
+  ASSERT_EQ(200, page.status) << page.raw;
+  EXPECT_EQ("fr", HeaderValue(page, "Content-Language"));
+  EXPECT_TRUE(Has(page.body, "<html lang=\"fr\">")) << page.body;
+  EXPECT_TRUE(Has(page.body, "<form method=\"get\" action=\"/fr/v/small\">"))
+      << page.body;
+  /* What the visitor chose goes on to the next page, encoded. */
+  EXPECT_TRUE(Has(page.body, "href=\"/fr/v/small?c=a%26b&amp;page=2\""))
+      << page.body;
+  /* With the language in the query, the form carries it too. */
+  GDEFCORE_Changeset * cs = NULL;
+  const char * methods = "core.url_prefix core.query core.browser";
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_settings_stage(cs, GDEFCORE_SETTING_LANGUAGE_METHODS,
+          strlen(GDEFCORE_SETTING_LANGUAGE_METHODS), methods, strlen(methods),
+          NULL));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
+  gdefcore_changeset_destroy(cs);
+  page = Get("/v/small?c=a%26b&language=fr", ada_);
+  ASSERT_EQ(200, page.status) << page.raw;
+  EXPECT_TRUE(Has(page.body, "<form method=\"get\" action=\"/v/small\">"
+                             "<input type=\"hidden\" name=\"language\" "
+                             "value=\"fr\">"))
+      << page.body;
+  EXPECT_TRUE(Has(page.body,
+      "href=\"/v/small?c=a%26b&amp;page=2&amp;language=fr\""))
+      << page.body;
+  gdefcore_catalog_destroy(catalog);
 }
 
 TEST_F(ViewsAdmin, APagePagesAndADeleteNeedsItsNameTypedAndAFreshForm) {

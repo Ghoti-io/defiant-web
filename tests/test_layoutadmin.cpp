@@ -75,7 +75,7 @@ class LayoutAdmin : public Edge {
   }
 
   static bool NotThere(const Reply & r) {
-    return r.status == 200 && r.body.find("<h1>") == std::string::npos;
+    return r.status == 404 && r.body == "Not found\n";
   }
 
   /* The hidden fields and the form that has the button for @p act on item @p index
