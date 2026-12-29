@@ -118,6 +118,31 @@ enum GDEFWEB_Signout gdefweb_admin_signout(GDEFCORE_Catalog * catalog,
     size_t root_len, const char * session, const char * body, size_t body_len,
     const char * ctype);
 
+/* The form ids of the two posts that choose a language: the account page's and
+ * the switcher's. */
+#define GDEFWEB_ACCOUNT_LANGUAGE_FORM "account-language"
+
+/* Whether the body of a post carries a `token` that verifies for this session
+ * and was signed for the form @p purpose. The Origin is the caller's check. */
+int gdefweb_admin_form_ok(GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
+    size_t root_len, const char * session, const char * body, size_t body_len,
+    const char * ctype, const char * purpose);
+
+/* A token for the form @p purpose, its target the signed-in person, for
+ * gcu_allocator_free(). NULL for a request nobody is signed in to, or on
+ * failure. */
+char * gdefweb_admin_sign(const GDEFWEB_Allocator * alloc,
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
+    const char * session, const char * purpose);
+
+/* GET /account/language for the signed-in person. */
+int gdefweb_admin_language_page(const GDEFWEB_Allocator * alloc,
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
+    const char * session, struct GDEFWEB_Admin_Reply * out);
+
 int gdefweb_admin_serve(const GDEFWEB_Allocator * alloc,
     GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
     GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,

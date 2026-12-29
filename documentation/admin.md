@@ -330,6 +330,17 @@ the write is decided again by the core for each setting (`core.settings.edit`
 may carry a condition on the setting's group). An environment-local secret is
 shown as Set or Not set and never again.
 
+## Your language
+
+`/account/language` is for any signed-in person, with or without a permission:
+the site's declared languages and "No preference". Saving stores the person's
+preference (the core's `accounts.md`), sets the language cookie when the site
+reads one (`core.cookie`), or removes it for no preference, and goes to the
+front page as written for the choice. The form is signed for the session and
+its post is checked for its Origin. Every admin page links to it beside "Sign
+out". Signed out, the path is a 404. The preference chooses a page's language
+only where `core.account` is among the site's language methods.
+
 ## The directory and messages
 
 `/admin/more` is the admin directory. It lists the pages the admin menu leads to

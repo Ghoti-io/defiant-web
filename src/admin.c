@@ -34,6 +34,7 @@
 
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/defiant-core/access.h>
+#include <ghoti.io/defiant-core/account.h>
 #include <ghoti.io/defiant-core/adminarea.h>
 #include <ghoti.io/defiant-core/asset.h>
 #include <ghoti.io/defiant-core/entity.h>
@@ -5860,7 +5861,9 @@ static const char kLogoutPurpose[] = "logout";
 static int signout_form(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * session, size_t session_len, char ** out) {
-  static const char kHead[] = "<form method=\"post\" action=\"/logout\">"
+  static const char kHead[] = "<a class=\"account-language\" "
+                              "href=\"/account/language\">Language</a>"
+                              "<form method=\"post\" action=\"/logout\">"
                               "<input type=\"hidden\" name=\"token\" value=\"";
   static const char kTail[] = "\"><button type=\"submit\">Sign out</button></form>";
   size_t who_n = 0;
@@ -5893,14 +5896,10 @@ static int signout_form(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
   return 0;
 }
 
-/* Whether the request is a sign-out the session's own page offered: its body
- * carries a token that verifies for this session and was signed for sign-out.
- * No token, a damaged one, one signed for a different sign-in or another form, is no. The
- * Origin is the caller's check. */
-static int logout_allowed(GDEFCORE_Catalog * catalog,
+int gdefweb_admin_form_ok(GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * session, const char * body, size_t body_len,
-    const char * ctype) {
+    const char * ctype, const char * purpose) {
   unsigned char sraw[768];
   size_t sraw_n = 0;
   char token[4096];
@@ -5922,14 +5921,114 @@ static int logout_allowed(GDEFCORE_Catalog * catalog,
       gdefcore_form_check(catalog, request, keyring, root, root_len,
           (const char *)sraw, sraw_n, (const char *)raw, raw_n, NULL) == GDEFCORE_OK &&
       token_meta(raw, raw_n, form_id, sizeof form_id, &form_len, target, &base) == 0 &&
-      form_len == sizeof kLogoutPurpose - 1 &&
-      memcmp(form_id, kLogoutPurpose, form_len) == 0) {
+      form_len == strlen(purpose) &&
+      memcmp(form_id, purpose, form_len) == 0) {
     ok = 1;
   }
   wipe(token, sizeof token);
   wipe(raw, sizeof raw);
   wipe(sraw, sizeof sraw);
   return ok;
+}
+
+char * gdefweb_admin_sign(const GDEFWEB_Allocator * alloc,
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
+    const char * session, const char * purpose) {
+  unsigned char raw[768];
+  size_t raw_n = 0;
+  size_t who_n = 0;
+  const char * principal = gdefcore_request_principal(request, &who_n);
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char * token = NULL;
+  if (principal == NULL || who_n != GDEFCORE_PUBLIC_ID_LEN ||
+      session_raw(session, raw, sizeof raw, &raw_n) != 0) {
+    return NULL;
+  }
+  /* A copy: signing checks the session again, which sets the request's
+   * principal afresh. */
+  memcpy(who, principal, GDEFCORE_PUBLIC_ID_LEN);
+  who[GDEFCORE_PUBLIC_ID_LEN] = '\0';
+  if (sign_b64(alloc, catalog, request, keyring, root, root_len,
+          (const char *)raw, raw_n, purpose, who, NULL, 0, &token) != 0) {
+    token = NULL;
+  }
+  wipe(raw, sizeof raw);
+  return token;
+}
+
+int gdefweb_admin_language_page(const GDEFWEB_Allocator * alloc,
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    GDEFCORE_Keyring * keyring, const uint8_t * root, size_t root_len,
+    const char * session, struct GDEFWEB_Admin_Reply * out) {
+  struct Page page;
+  char chosen[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t chosen_n = 0;
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  size_t who_n = 0;
+  const char * principal = gdefcore_request_principal(request, &who_n);
+  char * list = NULL;
+  size_t list_n = 0;
+  size_t at = 0;
+  char * token;
+  int rc = -1;
+  if (principal == NULL || who_n != GDEFCORE_PUBLIC_ID_LEN) {
+    return -1;
+  }
+  memcpy(who, principal, GDEFCORE_PUBLIC_ID_LEN);
+  who[GDEFCORE_PUBLIC_ID_LEN] = '\0';
+  if (gdefcore_account_language_get(catalog, who, who_n, chosen, &chosen_n) !=
+          GDEFCORE_OK ||
+      gdefcore_settings_get(catalog, GDEFCORE_SETTING_LANGUAGES,
+          strlen(GDEFCORE_SETTING_LANGUAGES), &list, &list_n, NULL) !=
+          GDEFCORE_OK) {
+    return -1;
+  }
+  token = gdefweb_admin_sign(alloc, catalog, request, keyring, root, root_len,
+      session, GDEFWEB_ACCOUNT_LANGUAGE_FORM);
+  if (token == NULL) {
+    gdefcore_text_free(catalog, list);
+    return -1;
+  }
+  memset(&page, 0, sizeof page);
+  page.alloc = alloc;
+  if (page_begin(&page, "Your language") != 0 ||
+      page_str(&page, "<h1>Your language</h1>"
+                      "<form method=\"post\" action=\"/account/language\">"
+                      "<input type=\"hidden\" name=\"token\" value=\"") != 0 ||
+      page_esc(&page, token, strlen(token)) != 0 ||
+      page_str(&page, "\"><label for=\"language\">Show the site in</label> "
+                      "<select id=\"language\" name=\"language\">"
+                      "<option value=\"\">No preference</option>") != 0) {
+    goto done;
+  }
+  while (at < list_n) {
+    size_t end = at;
+    while (end < list_n && list[end] != ' ') {
+      end += 1;
+    }
+    if (end > at &&
+        (page_str(&page, "<option value=\"") != 0 ||
+            page_esc(&page, list + at, end - at) != 0 ||
+            page_str(&page, end - at == chosen_n &&
+                        memcmp(list + at, chosen, chosen_n) == 0
+                    ? "\" selected>"
+                    : "\">") != 0 ||
+            page_esc(&page, list + at, end - at) != 0 ||
+            page_str(&page, "</option>") != 0)) {
+      goto done;
+    }
+    at = end + 1;
+  }
+  if (page_str(&page, "</select> <button type=\"submit\">Save</button></form>"
+                      "<p><a href=\"/admin\">Home</a></p>") == 0) {
+    rc = take_page(&page, out);
+  }
+done:
+  page_free(&page);
+  gcu_allocator_free(alloc, token);
+  gdefcore_text_free(catalog, list);
+  return rc;
 }
 
 enum GDEFWEB_Signout gdefweb_admin_signout(GDEFCORE_Catalog * catalog,
@@ -5965,8 +6064,8 @@ enum GDEFWEB_Signout gdefweb_admin_signout(GDEFCORE_Catalog * catalog,
     wipe(raw, sizeof raw);
     return GDEFWEB_SIGNOUT_NO_SESSION;
   }
-  if (!logout_allowed(catalog, request, keyring, root, root_len, session, body,
-          body_len, ctype)) {
+  if (!gdefweb_admin_form_ok(catalog, request, keyring, root, root_len, session,
+          body, body_len, ctype, kLogoutPurpose)) {
     wipe(raw, sizeof raw);
     return GDEFWEB_SIGNOUT_REFUSED;
   }

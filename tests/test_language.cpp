@@ -182,10 +182,10 @@ TEST_F(Language, TheQueryAndTheCookieWhenEnabled) {
   Shows(page, "fr", "/hello-title?language=fr", "/fr/hello-title");
   EXPECT_EQ(std::string::npos, page.body.find("FR-ca")) << "no echo";
   /* Junk names nothing: the next method is asked. */
-  page = Get("/hello-title?language=%3Cx%3E", "Cookie: lang=pt-BR\r\n");
+  page = Get("/hello-title?language=%3Cx%3E", "Cookie: __Host-lang=pt-BR\r\n");
   Shows(page, "pt-BR", "/hello-title", "/fr/hello-title");
   EXPECT_EQ(std::string::npos, page.body.find("<x>"));
-  page = Get("/hello-title", "Cookie: lang=fr\r\nAccept-Language: en\r\n");
+  page = Get("/hello-title", "Cookie: __Host-lang=fr\r\nAccept-Language: en\r\n");
   Shows(page, "fr", "/hello-title", "/fr/hello-title");
   EXPECT_EQ("Cookie", HeaderValue(page, "Vary"));
   page = Get("/hello-title", "Accept-Language: fr\r\n");
@@ -252,6 +252,66 @@ TEST_F(Language, AnOriginWithAPortIsTheSitesByNameAndByAddress) {
   for (const auto & one : other) {
     EXPECT_EQ(403, post(one.first, one.second)) << one.second;
   }
+}
+
+TEST_F(Language, ASignedInPersonSavesAPreferenceOfTheirOwn) {
+  Languages(catalog_, "en fr pt-BR");
+  Methods("core.url_prefix core.account core.browser");
+  EXPECT_TRUE(NotFound(Get("/account/language", "")));
+  const Reply refused =
+      PostRaw("/account/language", "", "token=x&language=fr");
+  EXPECT_TRUE(NotFound(refused)) << refused.raw;
+  const std::string cookie = CookieLine(Login("ada", "secret"));
+  Reply form = Get("/account/language", cookie);
+  ASSERT_EQ(200, form.status) << form.raw;
+  EXPECT_NE(std::string::npos,
+      form.body.find("<option value=\"\">No preference</option>"))
+      << form.body;
+  EXPECT_NE(std::string::npos, form.body.find("<option value=\"pt-BR\">"))
+      << form.body;
+  const std::string token = InputValue(form.body, "token", 0);
+  ASSERT_FALSE(token.empty());
+  /* A token that is not this page's writes nothing. */
+  for (const std::string & bad : {std::string("x"), Corrupt(token)}) {
+    EXPECT_EQ(403,
+        PostRaw("/account/language", cookie, Form(bad, "&language=fr")).status);
+  }
+  EXPECT_EQ(403, PostRaw("/account/language", cookie,
+                     Form(token, "&language=fr"), "http://evil.example")
+                     .status);
+  EXPECT_EQ(400,
+      PostRaw("/account/language", cookie, Form(token, "&language=de"))
+          .status);
+  Shows(Get("/hello-title", cookie), "en", "/hello-title", "/fr/hello-title");
+  Reply saved =
+      PostRaw("/account/language", cookie, Form(token, "&language=fr"));
+  ASSERT_EQ(303, saved.status) << saved.raw;
+  EXPECT_EQ("/fr/", HeaderValue(saved, "Location"));
+  EXPECT_TRUE(HeaderAll(saved, "Set-Cookie").empty()) << saved.headers;
+  Reply page = Get("/hello-title", cookie);
+  Shows(page, "fr", "/hello-title", "/fr/hello-title");
+  EXPECT_EQ("Cookie", HeaderValue(page, "Vary"));
+  /* It is theirs and nobody else's. */
+  Shows(Get("/hello-title", ""), "en", "/hello-title", "/fr/hello-title");
+  form = Get("/account/language", cookie);
+  EXPECT_NE(std::string::npos,
+      form.body.find("<option value=\"fr\" selected>"))
+      << form.body;
+  /* Every admin page leads there, beside Sign out. */
+  EXPECT_NE(std::string::npos,
+      Get("/admin", cookie).body.find("href=\"/account/language\""));
+  /* With the cookie enabled, a save sets it and no preference clears it. */
+  Methods("core.url_prefix core.cookie core.account core.browser");
+  saved = PostRaw("/account/language", cookie, Form(token, "&language=pt-BR"));
+  ASSERT_EQ(303, saved.status) << saved.raw;
+  EXPECT_EQ("/pt-br/", HeaderValue(saved, "Location"));
+  EXPECT_TRUE(HasHeader(saved, "Set-Cookie", "lang=pt-BR;")) << saved.headers;
+  EXPECT_TRUE(HasHeader(saved, "Set-Cookie", "SameSite=Lax; Path=/"));
+  saved = PostRaw("/account/language", cookie, Form(token, "&language="));
+  ASSERT_EQ(303, saved.status) << saved.raw;
+  EXPECT_EQ("/", HeaderValue(saved, "Location"));
+  EXPECT_TRUE(HasHeader(saved, "Set-Cookie", "Max-Age=0")) << saved.headers;
+  Shows(Get("/hello-title", cookie), "en", "/hello-title", "/fr/hello-title");
 }
 
 }  // namespace

@@ -116,14 +116,14 @@ plant either-cookie-name-is-a-session src/server.c testEdge $COOKIES \
 # /logout does not ask for the token.
 PLANT_NEED_TEXT='LOGOUT:'
 plant logout-token-not-required src/admin.c testEdge $LOGOUT \
-  '  if (!logout_allowed(catalog, request, keyring, root, root_len, session, body,' \
-  '  if (0 && !logout_allowed(catalog, request, keyring, root, root_len, session, body,'
+  '  if (!gdefweb_admin_form_ok(catalog, request, keyring, root, root_len, session,' \
+  '  if (0 && !gdefweb_admin_form_ok(catalog, request, keyring, root, root_len, session,'
 
 # /logout takes the token of any form of the session, not the one made for it.
 PLANT_NEED_TEXT='LOGOUT:'
 plant logout-takes-any-forms-token src/admin.c testEdge $LOGOUT \
-  '      form_len == sizeof kLogoutPurpose - 1 &&
-      memcmp(form_id, kLogoutPurpose, form_len) == 0) {' \
+  '      form_len == strlen(purpose) &&
+      memcmp(form_id, purpose, form_len) == 0) {' \
   '      form_len > 0) {'
 
 # /logout does not open the token against the session.

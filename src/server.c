@@ -1621,6 +1621,100 @@ static void serve_asset(GDEFWEB_Server * server, GCU_Socket * sock,
   gdefcore_asset_release(&found);
 }
 
+/* What the request says, as the core's language methods read it. Its strings
+ * are @p in's and the caller's. */
+static void language_input(const GDEFWEB_Server * server,
+    const struct InReq * in, const char * host, const char * key,
+    size_t key_len, GDEFCORE_Language_Input * input) {
+  memset(input, 0, sizeof *input);
+  input->size = sizeof *input;
+  input->scheme = server->transport == GDEFWEB_COOKIE_TRANSPORT_SECURE
+      ? "https" : "http";
+  input->scheme_len = strlen(input->scheme);
+  input->host = host;
+  input->host_len = strlen(host);
+  /* The key named a tenant or a configured host, so it is one of ours. */
+  input->site_host = key;
+  input->site_host_len = key_len;
+  input->path = in->path;
+  input->path_len = strlen(in->path);
+  input->query = in->query;
+  input->query_len = strlen(in->query);
+  input->header = in_header;
+  input->header_data = (void *)in;
+  input->session_cookie = cookie_name(server);
+  input->session_cookie_len = strlen(input->session_cookie);
+}
+
+/* The language cookie of the server's policy, set to @p tag, or with an empty
+ * one removed. It is Lax and not the session's SameSite: a visitor who arrives
+ * by a link from another site is still shown the language they chose. */
+static int language_cookie_line(const GDEFWEB_Server * server,
+    const char * tag, char * out, size_t cap) {
+  int secure = server->transport == GDEFWEB_COOKIE_TRANSPORT_SECURE;
+  int n = snprintf(out, cap, "%s=%s;%s HttpOnly; SameSite=Lax; Path=/; %s",
+      secure ? GDEFCORE_LANGUAGE_COOKIE_SECURE : GDEFCORE_LANGUAGE_COOKIE, tag,
+      secure ? " Secure;" : "",
+      tag[0] != '\0' ? "Max-Age=31536000" : "Max-Age=0");
+  return n < 0 || (size_t)n >= cap ? -1 : 0;
+}
+
+/*
+ * Save a visitor's choice of @p tag (empty: no preference) and send them to
+ * @p to written for it: the account's preference for a signed-in person, and
+ * the language cookie when the site reads one. A tag the site does not declare
+ * answers 400 and saves nothing.
+ */
+static void switch_language(GDEFWEB_Server * server, GCU_Socket * sock,
+    GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
+    const GDEFCORE_Language_Input * input, const char * tag, const char * to,
+    const char * method, const char * path, const char * client) {
+  struct Cookies cookies = {{NULL, NULL}};
+  char line[256];
+  char who[GDEFCORE_PUBLIC_ID_LEN + 1];
+  size_t who_n = 0;
+  const char * principal = gdefcore_request_principal(request, &who_n);
+  char * location = NULL;
+  size_t location_n = 0;
+  int listed_cookie = 0;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (principal != NULL && who_n == GDEFCORE_PUBLIC_ID_LEN) {
+    memcpy(who, principal, who_n);
+    who[who_n] = '\0';
+  } else {
+    who_n = 0;
+  }
+  if (tag[0] != '\0') {
+    rc = gdefcore_language_link(catalog, request, input, to, strlen(to), tag,
+        strlen(tag), &location, &location_n);
+  }
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_language_method_listed(catalog,
+        GDEFCORE_LANGUAGE_METHOD_COOKIE,
+        strlen(GDEFCORE_LANGUAGE_METHOD_COOKIE), &listed_cookie);
+  }
+  if (rc == GDEFCORE_OK && who_n > 0) {
+    rc = gdefcore_account_language_set(catalog, who, who_n, tag, strlen(tag));
+  }
+  if (rc == GDEFCORE_OK && listed_cookie) {
+    if (language_cookie_line(server, tag, line, sizeof line) != 0) {
+      rc = GDEFCORE_ERR_LIMIT;
+    } else {
+      cookies.values[0] = line;
+    }
+  }
+  if (rc != GDEFCORE_OK) {
+    int bad = rc == GDEFCORE_ERR_INVALID;
+    reply(server, sock, bad ? 400 : 500,
+        bad ? "Bad Request" : "Internal Server Error", "", 0, NULL, NULL,
+        method, path, client);
+  } else {
+    reply_ex(server, sock, 303, "See Other", "", 0, &cookies, NULL, method,
+        path, client, location != NULL ? location : to);
+  }
+  gdefcore_text_free(catalog, location);
+}
+
 static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     const GCU_Socket_Address * peer) {
   struct InReq in;
@@ -1816,24 +1910,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       !gdefcore_language_path_excluded(in.path, strlen(in.path))) {
     GDEFCORE_Language_Input input;
     GDEFCORE_Language_Choice choice;
-    memset(&input, 0, sizeof input);
-    input.size = sizeof input;
-    input.scheme = server->transport == GDEFWEB_COOKIE_TRANSPORT_SECURE
-        ? "https" : "http";
-    input.scheme_len = strlen(input.scheme);
-    input.host = key_src;
-    input.host_len = strlen(key_src);
-    /* The key named a tenant or a configured host, so it is one of ours. */
-    input.site_host = key;
-    input.site_host_len = key_len;
-    input.path = in.path;
-    input.path_len = strlen(in.path);
-    input.query = in.query;
-    input.query_len = strlen(in.query);
-    input.header = in_header;
-    input.header_data = &in;
-    input.session_cookie = cookie_name(server);
-    input.session_cookie_len = strlen(input.session_cookie);
+    language_input(server, &in, key_src, key, key_len, &input);
     memset(&choice, 0, sizeof choice);
     choice.size = sizeof choice;
     rc = gdefcore_language_negotiate(catalog, request, &input, &choice);
@@ -2003,6 +2080,47 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     const char * page = gdefweb_admin_login_page(0);
     reply(server, sock, 200, "OK", page, strlen(page), NULL,
         "text/html; charset=utf-8", in.method, in.path, client);
+    goto out;
+  }
+  if (span_eq(in.path, strlen(in.path), "/account/language") &&
+      (state_change || span_eq(in.method, strlen(in.method), "GET"))) {
+    size_t who_n = 0;
+    if (gdefcore_request_principal(request, &who_n) == NULL) {
+      fixed_404(server, sock, in.method, in.path, client);
+    } else if (!state_change) {
+      struct GDEFWEB_Admin_Reply page;
+      memset(&page, 0, sizeof page);
+      if (gdefweb_admin_language_page(server->alloc, catalog, request, keyring,
+              server->root, sizeof server->root, session_value, &page) != 0) {
+        reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
+            in.method, in.path, client);
+      } else {
+        reply(server, sock, page.status, page.reason, page.body, page.len, NULL,
+            page.type, in.method, in.path, client);
+      }
+      gcu_allocator_free(server->alloc, page.body);
+    } else if (!span_eq(in.method, strlen(in.method), "POST")) {
+      fixed_404(server, sock, in.method, in.path, client);
+    } else if (!gdefweb_admin_form_ok(catalog, request, keyring, server->root,
+                   sizeof server->root, session_value, in.body, in.body_len,
+                   in.ctype, GDEFWEB_ACCOUNT_LANGUAGE_FORM)) {
+      reply(server, sock, 403, "Forbidden", "", 0, NULL, NULL, in.method,
+          in.path, client);
+    } else {
+      char tag[GDEFCORE_LANGUAGE_TAG_SIZE];
+      size_t tag_n = 0;
+      GDEFCORE_Language_Input input;
+      if (form_pair(in.body, in.body_len, "language", tag, sizeof tag,
+              &tag_n) != 0 ||
+          strlen(tag) != tag_n) {
+        reply(server, sock, 400, "Bad Request", "", 0, NULL, NULL, in.method,
+            in.path, client);
+      } else {
+        language_input(server, &in, key_src, key, key_len, &input);
+        switch_language(server, sock, catalog, request, &input, tag, "/",
+            in.method, in.path, client);
+      }
+    }
     goto out;
   }
   if (span_eq(in.method, strlen(in.method), "GET") &&
