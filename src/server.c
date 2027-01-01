@@ -33,6 +33,7 @@
 #include <ghoti.io/defiant-core/account.h>
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/form.h>
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/module.h>
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/render.h>
@@ -92,6 +93,10 @@ struct GDEFWEB_Server {
   struct Attempt attempts[kAttempts];
   int done;
   int serving;
+  /* gdefweb_server_maintain(): the tenant whose turn is next, and how many
+   * turns in a row have had nothing left to do. */
+  size_t maintain_next;
+  size_t maintain_quiet;
 };
 
 /* A header as a language method may ask for it: all of its lines in one. */
@@ -310,6 +315,8 @@ GDEFWEB_Result gdefweb_server_set_inst(GDEFWEB_Server * server,
   memcpy(server->root, root, GDEFCORE_ACCOUNT_ROOT_LEN);
   server->has_root = 1;
   server->inst = inst;
+  server->maintain_next = 0;
+  server->maintain_quiet = 0;
   return GDEFWEB_OK;
 }
 
@@ -2000,6 +2007,19 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       goto out;
     }
   }
+  {
+    /* The tenant's subject keys, so a personal value is read by who may read
+     * it and a subject can be made. Only after the status check: opening them
+     * writes to the tenant's store. */
+    GDEFCORE_Subjects * subjects = NULL;
+    if (gdefcore_inst_tenant_subjects(server->inst, id, strlen(id),
+            &subjects) != GDEFCORE_OK) {
+      reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
+          in.method, in.path, client);
+      goto out;
+    }
+    gdefcore_catalog_bind_subjects(catalog, subjects);
+  }
   keyring = gdefcore_inst_tenant_keyring(server->inst, id, strlen(id));
   if (keyring == NULL ||
       gdefcore_request_create(storage, sizeof storage, 0, 0, NULL, &request) !=
@@ -2456,6 +2476,83 @@ out:
   gdefcore_inst_text_free(server->inst, status);
   in_free(server->alloc, &in);
   gcu_socket_close(sock);
+}
+
+/* One turn of the maintenance work for tenant @p id: a batch of its language
+ * copies. *@p out_served is zero for a tenant the server would not serve,
+ * which is left alone. */
+static GDEFCORE_Result maintain_tenant(GDEFWEB_Server * server,
+    const char * id, int * out_served, int * out_left) {
+  GDEFCORE_Catalog * catalog = NULL;
+  const uint8_t * tenant;
+  size_t tenant_n = 0;
+  GDEFCORE_Result rc;
+  *out_served = 1;
+  *out_left = 0;
+  rc = gdefcore_inst_catalog_open(server->inst, id, strlen(id), &catalog);
+  if (rc != GDEFCORE_OK) {
+    return rc;
+  }
+  gdefcore_catalog_bind_host(catalog, server->host);
+  tenant = gdefcore_catalog_tenant(catalog, &tenant_n);
+  rc = gdefcore_schema_status(server->host, gdefcore_catalog_store(catalog),
+      tenant, tenant_n, NULL, NULL);
+  if (rc == GDEFCORE_ERR_MAINTENANCE || rc == GDEFCORE_ERR_UNSUPPORTED) {
+    *out_served = 0;
+    rc = GDEFCORE_OK;
+  } else if (rc == GDEFCORE_OK) {
+    rc = gdefcore_language_copies_run(catalog, 0, out_left);
+  }
+  gdefcore_catalog_destroy(catalog);
+  return rc;
+}
+
+GDEFWEB_Result gdefweb_server_maintain(GDEFWEB_Server * server,
+    int * out_remaining) {
+  char ** ids = NULL;
+  size_t count = 0;
+  size_t tried;
+  GDEFCORE_Result rc = GDEFCORE_OK;
+  if (server == NULL || out_remaining == NULL) {
+    return GDEFWEB_ERR_INVALID;
+  }
+  *out_remaining = 0;
+  if (server->inst == NULL) {
+    return GDEFWEB_OK;
+  }
+  rc = gdefcore_inst_tenants(server->inst, &ids, &count);
+  if (rc != GDEFCORE_OK) {
+    fprintf(stdout, "defiant-web maintain error=%d\n", (int)rc);
+    fflush(stdout);
+    return rc == GDEFCORE_ERR_OOM ? GDEFWEB_ERR_OOM : GDEFWEB_ERR_IO;
+  }
+  for (tried = 0; tried < count; tried++) {
+    size_t at = server->maintain_next % count;
+    int served = 0;
+    int left = 0;
+    server->maintain_next = at + 1;
+    rc = maintain_tenant(server, ids[at], &served, &left);
+    if (rc != GDEFCORE_OK) {
+      fprintf(stdout, "defiant-web maintain tenant=%s error=%d\n", ids[at],
+          (int)rc);
+      fflush(stdout);
+    }
+    /* A failed batch is tried again on the tenant's next turn, and does not
+     * by itself keep the host from resting until then. */
+    server->maintain_quiet = left ? 0 : server->maintain_quiet + 1;
+    if (served) {
+      break;
+    }
+  }
+  gdefcore_inst_tenants_free(server->inst, ids, count);
+  *out_remaining = server->maintain_quiet < count;
+  if (!*out_remaining) {
+    server->maintain_quiet = 0;
+  }
+  if (rc == GDEFCORE_OK) {
+    return GDEFWEB_OK;
+  }
+  return rc == GDEFCORE_ERR_OOM ? GDEFWEB_ERR_OOM : GDEFWEB_ERR_IO;
 }
 
 static void serve_fiber(void * arg) {

@@ -6,7 +6,8 @@
 # (web content admin story 5).
 #
 # The gate is ViewsAdmin.* (a type defined by the test and named nowhere in the
-# library, through the real server). Each plant is an exact text edit to a
+# library, through the real server), and for the server's subject keys and its
+# building of the saved language copies, Copies.* as well. Each plant is an exact text edit to a
 # scratch copy of this library; nothing is planted in the library. The control
 # comes first: the unpatched copy must pass, or a red result below would be a
 # broken build, not a caught defect.
@@ -34,6 +35,7 @@ plant_hook_done() {
 
 plant_setup "$@"
 plant_control 'testViews' '*'
+plant_control 'testLanguage' '*'
 
 V=src/views.c
 T_WHO='ViewsAdmin.WhoMayEditViewsDecidesWhatIsThereAndAnAreaWithoutItSeesNothing'
@@ -181,5 +183,49 @@ plant content-refusal-dropped src/content.c testViews 'ViewsAdmin.TheContentForm
           snprintf(c->reason, sizeof c->reason, "%.*s", (int)why_n, why);' \
   '        if (0) {
           snprintf(c->reason, sizeof c->reason, "%.*s", (int)why_n, why);'
+
+T_PERSONAL='ViewsAdmin.APersonalValueShowsToWhoMayReadItAndIsGoneOnceErased'
+T_COPIES='Copies.TheHostBuildsTheCopiesAndTheAnswersDoNotChange'
+T_PASSED='Copies.ATenantInMaintenanceIsPassedOverAndTheOtherStillServed'
+
+# A request's catalog is given no subject keys.
+PLANT_NEED_TEXT='Has(shown.body'
+plant subjects-not-bound src/server.c testViews "$T_PERSONAL" \
+  '    gdefcore_catalog_bind_subjects(catalog, subjects);' \
+  '    (void)subjects;'
+
+# A request's catalog is given another tenant's subject keys.
+PLANT_NEED_TEXT='Has(shown.body'
+plant another-tenants-subjects src/server.c testViews "$T_PERSONAL" \
+  '    GDEFCORE_Subjects * subjects = NULL;
+    if (gdefcore_inst_tenant_subjects(server->inst, id, strlen(id),' \
+  '    GDEFCORE_Subjects * subjects = NULL;
+    char whose[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    (void)gdefcore_inst_default(server->inst, whose);
+    if (gdefcore_inst_tenant_subjects(server->inst, whose, strlen(whose),'
+
+# The host never runs the copy build.
+PLANT_NEED_TEXT='kReady'
+plant copies-never-run src/server.c testLanguage "$T_COPIES" \
+  '    rc = gdefcore_language_copies_run(catalog, 0, out_left);' \
+  '    rc = GDEFCORE_OK;'
+
+# The copy build runs for a tenant waiting for its migration.
+PLANT_NEED_TEXT='kPending'
+plant maintenance-not-passed-over src/server.c testLanguage "$T_PASSED" \
+  '  if (rc == GDEFCORE_ERR_MAINTENANCE || rc == GDEFCORE_ERR_UNSUPPORTED) {
+    *out_served = 0;
+    rc = GDEFCORE_OK;
+  } else if (rc == GDEFCORE_OK) {' \
+  '  if (rc == GDEFCORE_ERR_MAINTENANCE) {
+    rc = GDEFCORE_OK;
+  }
+  if (rc == GDEFCORE_OK) {'
+
+# Every turn is the first tenant's.
+PLANT_NEED_TEXT='kReady'
+plant round-robin-stuck src/server.c testLanguage "$T_COPIES" \
+  '    server->maintain_next = at + 1;' \
+  '    server->maintain_next = at;'
 
 plant_finish

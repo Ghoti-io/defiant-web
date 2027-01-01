@@ -136,6 +136,11 @@ GDEFWEB_API void gdefweb_server_destroy(GDEFWEB_Server * server);
 /**
  * @brief Attach an open installation, or clear it.
  *
+ * Each request's catalog is given its tenant's subject keys
+ * (gdefcore_inst_tenant_subjects()), so personal values are read by who may
+ * read them in an installation with a key store (gdefcore_inst_open_keys()).
+ * Without one they show as empty and no subject can be made.
+ *
  * NULL @p inst means the installation is not open. @p root is
  * ::GDEFCORE_ACCOUNT_ROOT_LEN bytes when @p inst is not NULL. The
  * installation and the stores it borrows must outlive the server.
@@ -182,6 +187,28 @@ GDEFWEB_API GCU_Loop * gdefweb_server_loop(GDEFWEB_Server * server);
  * gdefweb_server_done() is non-zero.
  */
 GDEFWEB_API GDEFWEB_Result gdefweb_server_accept_one(GDEFWEB_Server * server);
+
+/**
+ * @brief Do one batch of the installation's background work: the saved
+ * language copies (gdefcore_language_copies_run()).
+ *
+ * One call handles one active tenant, the next in turn. A tenant the server
+ * would not serve, because its stored data waits for a migration or is newer
+ * than a module of this process, is passed over and nothing of it is read or
+ * written. Call it on the thread that runs the server's loop. The server owns
+ * no timer, so the program calls it: the `defiant` program does so once a
+ * second while @p out_remaining is nonzero and once a minute otherwise.
+ *
+ * @param out_remaining Nonzero until a whole round of the tenants has found
+ *   nothing to do. The call that ends such a round sets it to 0, and the next
+ *   call starts a new round. With no installation attached it is 0.
+ * @return ::GDEFWEB_OK; ::GDEFWEB_ERR_INVALID for a NULL argument; or
+ *   ::GDEFWEB_ERR_IO or ::GDEFWEB_ERR_OOM for a batch that failed, which is
+ *   logged to standard output and tried again on the tenant's next turn. A
+ *   failure leaves the server serving.
+ */
+GDEFWEB_API GDEFWEB_Result gdefweb_server_maintain(GDEFWEB_Server * server,
+    int * out_remaining);
 
 /** @brief Non-zero after the connection started by accept_one has finished. */
 GDEFWEB_API int gdefweb_server_done(const GDEFWEB_Server * server);

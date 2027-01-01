@@ -2663,8 +2663,9 @@ static int new_post(struct Ctx * c, const char * type, const char * body, size_t
   {
     GDEFCORE_Result made = gdefcore_entity_create(c->catalog, type, strlen(type), id, NULL);
     if (made == GDEFCORE_ERR_INVALID) {
-      /* A type whose entities are subjects is made for a person, which this
-       * button does not know: it is refused, not an error of the server's. */
+      /* A type whose entities are people needs a subject key for each, which an
+       * installation with no key store cannot make: it is refused, not an error
+       * of the server's. */
       say(c->catalog, c->request, GDEFCORE_MESSAGE_ERROR,
           "Not started: entities of this type cannot be made here.");
       return redirect_list(out, type);

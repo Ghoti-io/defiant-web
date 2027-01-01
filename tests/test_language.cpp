@@ -28,7 +28,11 @@
 
 #include "edge_fixture.h"
 
+#include <ghoti.io/defiant-core/language.h>
 #include <ghoti.io/defiant-core/negotiate.h>
+#include <ghoti.io/defiant-core/viewdef.h>
+
+#include <map>
 
 namespace {
 
@@ -744,6 +748,258 @@ TEST_F(LanguageHosts, AnotherHostIsOfferedOnlyForWhatItShowsWithoutCookies) {
 }
 
 }  // namespace
+
+namespace {
+
+const char kItem[] = "site.item";
+
+#define LANG_STR2(x) #x
+#define LANG_STR(x) LANG_STR2(x)
+const char kCoreToken[] = LANG_STR(GHOTIIO_DEFCORE_NAME);
+
+GDEFCORE_Result NothingToMove(GDEFCORE_Migration *, void *) {
+  return GDEFCORE_OK;
+}
+
+/* The module `news` at version 2: a tenant holding its data at 1 waits for
+ * the step, and is in maintenance until then. */
+const GDEFCORE_Module_Manifest * NewsAtTwo(void) {
+  static GDEFCORE_Module_Manifest m;
+  static GDEFCORE_Module_Step step;
+  memset(&m, 0, sizeof m);
+  memset(&step, 0, sizeof step);
+  step.size = sizeof step;
+  step.from = 1;
+  step.fn = NothingToMove;
+  m.size = sizeof m;
+  m.core_token = kCoreToken;
+  m.core_token_len = strlen(kCoreToken);
+  m.name = "news";
+  m.name_len = 4;
+  m.schema_version = 2;
+  m.steps = &step;
+  m.nsteps = 1;
+  return &m;
+}
+
+/* The state of one tenant's copies: chain, and whether it is ready. */
+typedef std::map<std::string, int> States;
+
+void OneCopy(void * user, const GDEFCORE_Language_Copy * c) {
+  (*static_cast<States *>(user))[std::string(c->chain, c->chain_len)] = c->ready;
+}
+
+/* Two tenants, alpha and beta, beside the default one, each with a translated
+ * list and a view of it sorted by the translated name. */
+class Copies : public Language {
+ protected:
+  char beta_[GDEFCORE_PUBLIC_ID_LEN + 1];
+
+  void Tenant() override {
+    Listen(NULL);
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_inst_tenant_create(inst_, "alpha.example", 13, "", 0, id_));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_inst_tenant_create(inst_, "beta.example", 12, "", 0, beta_));
+    for (const char * id : {(const char *)id_, (const char *)beta_}) {
+      InstallKit(id);
+    }
+  }
+
+  void SetUp() override {
+    Language::SetUp();
+    if (HasFatalFailure()) {
+      return;
+    }
+    Fill(id_);
+    Fill(beta_);
+  }
+
+  GDEFCORE_Catalog * Of(const char * id) {
+    GDEFCORE_Catalog * catalog = NULL;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_inst_catalog_open(inst_, id, strlen(id), &catalog));
+    return catalog;
+  }
+
+  static void Name(GDEFCORE_Catalog * catalog, const std::string & id,
+      const char * lang, const char * name) {
+    GDEFCORE_Value value;
+    const char * slot = NULL;
+    size_t len = 0;
+    OneValue(&value, "name", name, &slot, &len);
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(
+            cs, id.data(), id.size(), lang, strlen(lang), &value, 1));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  void Fill(const char * id) {
+    GDEFCORE_Catalog * catalog = Of(id);
+    Languages(catalog, "en fr");
+    GDEFCORE_Field name;
+    memset(&name, 0, sizeof name);
+    name.size = sizeof name;
+    name.name = "name";
+    name.name_len = 4;
+    name.translatable = 1;
+    name.indexed = 1;
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_type_define(
+            catalog, kItem, strlen(kItem), GDEFCORE_TYPE_CONTENT, &name, 1));
+    /* Sorted one way in English and the other in French. */
+    const char * names[2][2] = {{"Apple", "Zebre"}, {"Banana", "Banane"}};
+    for (const auto & pair : names) {
+      char item[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_entity_create(catalog, kItem, strlen(kItem), item, NULL));
+      Name(catalog, item, "en", pair[0]);
+      Name(catalog, item, "fr", pair[1]);
+    }
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog));
+    GDEFCORE_ViewDef_Field field = {sizeof field, "name", 4, "Name", 4};
+    GDEFCORE_ViewDef_SortKey key = {sizeof key, "name", 4, 0};
+    GDEFCORE_ViewDef_Sort sort = {
+        sizeof sort, "default", 7, "Default", 7, &key, 1};
+    GDEFCORE_ViewDef def;
+    gdefcore_viewdef_init(&def);
+    def.name = "items";
+    def.name_len = 5;
+    def.base = kItem;
+    def.base_len = strlen(kItem);
+    def.fields = &field;
+    def.field_count = 1;
+    def.sorts = &sort;
+    def.sort_count = 1;
+    def.unchecked = 1;
+    const char * confirm =
+        "core.viewdef\nView `items`: access checks are off for the whole view.";
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_stage(cs, &def));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_apply(cs, confirm, strlen(confirm)));
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  States State(const char * id) {
+    GDEFCORE_Catalog * catalog = Of(id);
+    States out;
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_language_copies_state(catalog, OneCopy, &out));
+    gdefcore_catalog_destroy(catalog);
+    return out;
+  }
+
+  std::string Page(const char * host) {
+    const Reply reply =
+        Ask(Req("GET", "/fr/v/items", host, "", NULL), 20000);
+    EXPECT_EQ(200, reply.status) << reply.raw;
+    return reply.body;
+  }
+
+  int Turn() {
+    int remaining = -1;
+    EXPECT_EQ(GDEFWEB_OK, gdefweb_server_maintain(server_, &remaining));
+    return remaining;
+  }
+
+  /* Turns until a whole round has found nothing; how many that took. */
+  int Rest() {
+    int turns = 1;
+    while (Turn() != 0 && turns < 50) {
+      turns++;
+    }
+    EXPECT_LT(turns, 50);
+    return turns;
+  }
+
+  void CopiesOff(const char * id) {
+    GDEFCORE_Catalog * catalog = Of(id);
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_settings_stage(cs, GDEFCORE_SETTING_LANGUAGE_COPIES,
+            strlen(GDEFCORE_SETTING_LANGUAGE_COPIES), "false", 5, NULL));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_changeset_apply(cs, "core.setting", 12));
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  const States kPending{{"fr", 0}};
+  const States kReady{{"fr", 1}};
+};
+
+}  // namespace
+
+TEST_F(Language, TheHostBuildsNothingWithoutAnInstallation) {
+  int remaining = 1;
+  EXPECT_EQ(GDEFWEB_ERR_INVALID, gdefweb_server_maintain(NULL, &remaining));
+  EXPECT_EQ(GDEFWEB_ERR_INVALID, gdefweb_server_maintain(server_, NULL));
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_server_set_inst(server_, NULL, NULL, 0));
+  EXPECT_EQ(GDEFWEB_OK, gdefweb_server_maintain(server_, &remaining));
+  EXPECT_EQ(0, remaining);
+}
+
+TEST_F(Copies, TheHostBuildsTheCopiesAndTheAnswersDoNotChange) {
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(kPending, State(id_));
+  ASSERT_EQ(kPending, State(beta_));
+  const std::string alpha = Page("alpha.example");
+  const std::string beta = Page("beta.example");
+  EXPECT_LT(alpha.find("Banane"), alpha.find("Zebre")) << alpha;
+
+  /* One tenant to a turn: the default first, then alpha, then beta. */
+  EXPECT_NE(0, Turn());
+  EXPECT_NE(0, Turn());
+  EXPECT_EQ(kPending, State(beta_));
+  Rest();
+  EXPECT_EQ(kReady, State(id_));
+  EXPECT_EQ(kReady, State(beta_));
+  EXPECT_EQ(alpha, Page("alpha.example"));
+  EXPECT_EQ(beta, Page("beta.example"));
+  /* The next round takes one turn for each of the three tenants. */
+  EXPECT_EQ(3, Rest());
+
+  CopiesOff(id_);
+  ASSERT_FALSE(HasFatalFailure());
+  Rest();
+  EXPECT_EQ(States{}, State(id_));
+  EXPECT_EQ(kReady, State(beta_));
+  EXPECT_EQ(alpha, Page("alpha.example"));
+}
+
+TEST_F(Copies, ATenantInMaintenanceIsPassedOverAndTheOtherStillServed) {
+  ASSERT_FALSE(HasFatalFailure());
+  UseHost();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, NewsAtTwo));
+  uint8_t key[16];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_storage_key(inst_, id_, strlen(id_), key));
+  GDEFSTOR_Write * w = NULL;
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_write_begin(
+          site_, (const char *)key, sizeof key, NULL, &w));
+  ASSERT_EQ(GDEFSTOR_OK,
+      gdefstor_record_put(w, GDEFCORE_SCHEMA_TYPE,
+          strlen(GDEFCORE_SCHEMA_TYPE), "news", 4, GDEFCORE_SCHEMA_CORE_STAMP,
+          strlen(GDEFCORE_SCHEMA_CORE_STAMP), (const uint8_t *)"1", 1));
+  ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+  Rest();
+  EXPECT_EQ(kPending, State(id_));
+  EXPECT_EQ(kReady, State(beta_));
+  size_t moved = 0;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_schema_migrate(
+          host_, site_, key, sizeof key, 1000, &moved, NULL, NULL));
+  Rest();
+  EXPECT_EQ(kReady, State(id_));
+}
 
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);

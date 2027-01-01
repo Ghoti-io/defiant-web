@@ -32,6 +32,7 @@
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/settings.h>
+#include <ghoti.io/defiant-core/subject.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/value.h>
 
@@ -59,6 +60,8 @@ class ViewsAdmin : public Edge {
  protected:
   char id_[GDEFCORE_PUBLIC_ID_LEN + 1];
   std::string ada_;
+
+  bool HasKeys() const override { return true; }
 
   GDEFCORE_Catalog * Catalog() {
     GDEFCORE_Catalog * catalog = NULL;
@@ -194,6 +197,9 @@ class ViewsAdmin : public Edge {
 
   /* A code-built view of recipes, saved as the system would. */
   struct Def {
+    std::string base = kType;
+    /* What the core adds to the confirmation of a view with checks off. */
+    std::string confirm_more;
     std::vector<std::pair<std::string, std::string>> fields = {{"title", "Title"}};
     std::vector<std::string> conditions = {"(= state \"published\")"};
     std::vector<int> optional;
@@ -220,8 +226,8 @@ class ViewsAdmin : public Edge {
     gdefcore_viewdef_init(&def);
     def.name = name.data();
     def.name_len = name.size();
-    def.base = kType;
-    def.base_len = strlen(kType);
+    def.base = d.base.data();
+    def.base_len = d.base.size();
     for (const auto & f : d.fields) {
       fields.push_back({sizeof(GDEFCORE_ViewDef_Field), f.first.data(), f.first.size(),
           f.second.data(), f.second.size()});
@@ -290,7 +296,8 @@ class ViewsAdmin : public Edge {
     std::string confirm = "core.viewdef";
     if (d.unchecked || !d.rule.empty()) {
       confirm += "\nView `" + name + "`: access checks are off for " +
-                 (d.unchecked ? std::string("the whole view") : "`" + d.rule + "`") + ".";
+                 (d.unchecked ? std::string("the whole view") : "`" + d.rule + "`") + "." +
+                 d.confirm_more;
     }
     ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, confirm.data(), confirm.size())) << name;
     gdefcore_changeset_destroy(cs);
@@ -415,7 +422,210 @@ GDEFCORE_Result LinkWhere(const GDEFCORE_Language_Call * call,
       reference, "where", 5, "a b", tag_len > 0 ? 3 : 0);
 }
 
+const char kClient[] = "site.client";
+
+/* A type whose records are people, with a value only some may read. */
+void DefineClients(GDEFCORE_Catalog * catalog) {
+  GDEFCORE_Field fields[2];
+  memset(fields, 0, sizeof fields);
+  const char * names[2] = {"title", "email"};
+  for (int i = 0; i < 2; i++) {
+    fields[i].size = sizeof fields[i];
+    fields[i].name = names[i];
+    fields[i].name_len = strlen(names[i]);
+  }
+  fields[1].personal = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, kClient, strlen(kClient),
+          GDEFCORE_TYPE_CONTENT | GDEFCORE_TYPE_SUBJECTS, fields, 2));
+}
+
+/* A published client called @p title with @p email, made as the system, with
+ * the tenant's subjects bound: its id, and in @p subject whose it is. */
+std::string Client(GDEFCORE_Catalog * catalog, GDEFCORE_Subjects * subjects,
+    const std::string & title, const std::string & email, std::string * subject) {
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  char whose[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  gdefcore_catalog_bind_subjects(catalog, subjects);
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_create(catalog, kClient, strlen(kClient), id, NULL));
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_subject(catalog, id, strlen(id), whose));
+  const char * text = title.data();
+  const size_t len = title.size();
+  GDEFCORE_Value value;
+  memset(&value, 0, sizeof value);
+  value.size = sizeof value;
+  value.field = "title";
+  value.field_len = 5;
+  value.texts = &text;
+  value.text_lens = &len;
+  value.count = 1;
+  GDEFCORE_Changeset * cs = NULL;
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_save(cs, id, strlen(id), "en", 2, &value, 1));
+  EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+  gdefcore_changeset_destroy(cs);
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_subject_save(subjects, catalog, NULL, 0, id, strlen(id), "email",
+          5, "en", 2, email.data(), email.size()));
+  if (subject != NULL) {
+    *subject = whose;
+  }
+  return id;
+}
+
+/* The stored, sealed text of the client's email. */
+std::string Sealed(GDEFCORE_Catalog * catalog, const std::string & id) {
+  char ** texts = NULL;
+  size_t * lens = NULL;
+  size_t n = 0;
+  std::string out;
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, id.data(),
+          id.size(), "en", 2, "email", 5, &texts, &lens, &n));
+  if (n > 0) {
+    out.assign(texts[0], lens[0]);
+    gdefcore_values_free(catalog, texts, lens, n);
+  }
+  return out;
+}
+
 }  // namespace
+
+/* The web host gives each request its tenant's subject keys: a personal value
+ * shows to who may read it and to nobody else, never crosses to another
+ * tenant, is written to no log and kept in no cache, and is gone once the
+ * person is erased. */
+TEST_F(ViewsAdmin, APersonalValueShowsToWhoMayReadItAndIsGoneOnceErased) {
+  Open();
+  ASSERT_FALSE(HasFatalFailure());
+  const std::string mine = "ada-client-7f3a@example.org";
+  const std::string theirs = "other-client-0c4e@example.org";
+  GDEFCORE_Catalog * catalog = Catalog();
+  DefineClients(catalog);
+  ASSERT_FALSE(HasFatalFailure());
+  Allow(catalog, kClient, "read", {"admin"});
+  gdefcore_catalog_destroy(catalog);
+  const std::string bo = Person("bo", false);
+  Grant("role-bo", std::string("read ") + kClient);
+  {
+    catalog = Catalog();
+    GDEFCORE_Permission p;
+    memset(&p, 0, sizeof p);
+    p.size = sizeof p;
+    p.label = "Read client email";
+    p.label_len = strlen(p.label);
+    p.module_name = "site";
+    p.module_name_len = 4;
+    p.action = "read";
+    p.action_len = 4;
+    p.condition = GDEFCORE_ACCESS_ANY;
+    p.type_name = kClient;
+    p.type_name_len = strlen(kClient);
+    p.field = "email";
+    p.field_len = 5;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog, &p));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant(catalog, "admin", 5, p.label, p.label_len,
+            "core.role", 9));
+    gdefcore_catalog_destroy(catalog);
+  }
+  GDEFCORE_Subjects * subjects = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_subjects(inst_, id_, strlen(id_), &subjects));
+  ASSERT_NE(nullptr, subjects);
+  catalog = Catalog();
+  std::string subject;
+  const std::string client = Client(catalog, subjects, "Ada", mine, &subject);
+  ASSERT_FALSE(HasFailure());
+  const std::string sealed = Sealed(catalog, client);
+  ASSERT_FALSE(sealed.empty());
+  ASSERT_EQ(std::string::npos, sealed.find(mine));
+  gdefcore_catalog_destroy(catalog);
+  Def d;
+  d.base = kClient;
+  d.fields = {{"title", "Title"}, {"email", "Email"}};
+  Save("clients", d);
+  Def found = d;
+  found.conditions.push_back("(= field.email $e)");
+  found.args = {{"e", ""}};
+  found.source = GDEFCORE_VIEW_SOURCE_URL;
+  Save("found", found);
+  ASSERT_FALSE(HasFatalFailure());
+
+  /* A second tenant of the same installation, with a client of its own. */
+  char first[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char second[GDEFCORE_PUBLIC_ID_LEN + 1];
+  memcpy(first, id_, sizeof first);
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_create(inst_, "other.example", 13, "", 0, second));
+  InstallKit(second);
+  memcpy(id_, second, sizeof second);
+  GDEFCORE_Subjects * others = NULL;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_tenant_subjects(inst_, id_, strlen(id_), &others));
+  ASSERT_NE(subjects, others);
+  catalog = Catalog();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog));
+  DefineClients(catalog);
+  Client(catalog, others, "Bea", theirs, NULL);
+  gdefcore_catalog_destroy(catalog);
+  Def open = d;
+  open.unchecked = 1;
+  open.confirm_more = " Personal values it reads: `email`.";
+  Save("clients", open);
+  ASSERT_FALSE(HasFailure());
+  memcpy(id_, first, sizeof first);
+  auto other = [&]() {
+    return Ask(Req("GET", "/v/clients", "other.example", "", NULL), 20000);
+  };
+
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  const Reply shown = Get("/v/clients", ada_);
+  const Reply hidden = Get("/v/clients", bo);
+  const Reply anonymous = Get("/v/clients", std::string());
+  const Reply elsewhere = other();
+  const Reply matched = Get(("/v/found?e=" + Enc(mine)).c_str(), ada_);
+  const std::string out = testing::internal::GetCapturedStdout();
+  const std::string err = testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(200, shown.status) << shown.raw;
+  EXPECT_TRUE(Has(shown.body, mine.c_str())) << shown.body;
+  EXPECT_TRUE(HasHeader(shown, "Cache-Control", "no-store")) << shown.headers;
+  EXPECT_EQ(200, hidden.status) << hidden.raw;
+  EXPECT_TRUE(Has(hidden.body, "Ada")) << hidden.body;
+  EXPECT_FALSE(Has(hidden.body, mine.c_str())) << hidden.body;
+  EXPECT_FALSE(Has(anonymous.body, mine.c_str())) << anonymous.body;
+  EXPECT_EQ(200, elsewhere.status) << elsewhere.raw;
+  EXPECT_TRUE(Has(elsewhere.body, theirs.c_str())) << elsewhere.body;
+  EXPECT_FALSE(Has(elsewhere.body, mine.c_str())) << elsewhere.body;
+  EXPECT_FALSE(Has(shown.body, theirs.c_str())) << shown.body;
+  EXPECT_EQ(200, matched.status) << matched.raw;
+  EXPECT_TRUE(Has(matched.body, "Ada")) << matched.body;
+  for (const Reply * r : {&shown, &hidden, &anonymous, &elsewhere, &matched}) {
+    EXPECT_FALSE(Has(r->raw, sealed.c_str())) << r->raw;
+  }
+  /* What the server wrote down holds the requests and none of the values. */
+  EXPECT_TRUE(Has(out, "path=/v/clients")) << out;
+  EXPECT_FALSE(Has(out + err, "-client-")) << out << err;
+
+  /* A person who may not read the field has nothing decrypted for them. */
+  const uint64_t opened = gdefcore_subject_open_count(subjects);
+  EXPECT_EQ(200, Get("/v/clients", bo).status);
+  EXPECT_EQ(opened, gdefcore_subject_open_count(subjects));
+
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_subject_erase(subjects, subject.data(), subject.size(),
+          subject.data(), subject.size()));
+  const Reply after = Get("/v/clients", ada_);
+  EXPECT_EQ(200, after.status) << after.raw;
+  EXPECT_FALSE(Has(after.body, mine.c_str())) << after.body;
+  EXPECT_TRUE(Has(after.body, GDEFCORE_SUBJECT_ERASED)) << after.body;
+  EXPECT_TRUE(Has(other().body, theirs.c_str()));
+}
 
 TEST_F(ViewsAdmin, AnEditorBuildsAViewAndItsPublicPageShowsTheRowsThePrincipalMaySee) {
   Open();

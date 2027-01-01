@@ -48,6 +48,7 @@
 #define gdefweb_server_listen GHOTIIO_DEFWEB(gdefweb_server_listen)
 #define gdefweb_server_local GHOTIIO_DEFWEB(gdefweb_server_local)
 #define gdefweb_server_loop GHOTIIO_DEFWEB(gdefweb_server_loop)
+#define gdefweb_server_maintain GHOTIIO_DEFWEB(gdefweb_server_maintain)
 #define gdefweb_server_options_default GHOTIIO_DEFWEB(gdefweb_server_options_default)
 #define gdefweb_server_serving GHOTIIO_DEFWEB(gdefweb_server_serving)
 #define gdefweb_server_set_host GHOTIIO_DEFWEB(gdefweb_server_set_host)

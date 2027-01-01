@@ -43,6 +43,29 @@ and compiled each time a page is drawn, so an edit shows on the very next
 request and nothing is built ahead; the two counts move together, and a program
 that compiled ahead of its requests would show the first ahead of the second.
 
+## Background work
+
+Between requests the program builds the saved language copies of each site (see
+"Saved language copies" in the core's documentation): one batch for one site a
+second while there is work, and a look once a minute when a whole round of the
+sites has found none. A site in maintenance is left alone. A batch that fails is
+logged to standard output as `defiant-web maintain ...` and tried again on the
+site's next turn. Reads give the same answers whether a copy is built yet or
+not.
+
+A program built on the server calls `gdefweb_server_maintain()` itself.
+
+A copy build on PostgreSQL can make a user's save fail with a serialization
+conflict, which the user retries. The `defiant` program uses SQLite or memory,
+which do not.
+
+## Personal values
+
+Each site's subject keys are in the key store, the `keys` directory of
+`DEFIANT_DATA` (in memory without it). The server gives a request its own
+site's keys and no other's, so a person who may read a personal field sees it,
+and a person's erasure removes it. Back up the key store apart from the data.
+
 ## Which site answers
 
 A request is matched to a site by the host name in its `Host` header, or in

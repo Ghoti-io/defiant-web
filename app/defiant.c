@@ -81,6 +81,10 @@
 
 /** How long a stop waits for a request that is being served. */
 #define kStopWait 5
+/** Seconds between two turns of the background work while some is left, and
+ * once a whole round of the sites has found none. */
+#define kMaintainBusy 1
+#define kMaintainIdle 60
 
 static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_stats = 0;
@@ -119,6 +123,12 @@ static void forget(const char * name) {
 #else
   unsetenv(name);
 #endif
+}
+
+/* Seconds of a clock that no change of the date moves. */
+static time_t now_seconds(void) {
+  struct timespec ts;
+  return clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? ts.tv_sec : time(NULL);
 }
 
 static int ensure_dir(const char * path) {
@@ -246,6 +256,7 @@ int main(void) {
   int status = 2;
   int failures = 0;
   time_t stop_at = 0;
+  time_t maintain_at = 0;
 
   if (gdefcore_inst_config_load(NULL, &config) != GDEFCORE_OK) {
     fprintf(stderr, "defiant: a setting is not valid\n");
@@ -384,6 +395,13 @@ int main(void) {
         fprintf(stderr, "defiant: cannot accept a connection\n");
         status = 1;
         goto done;
+      }
+      if (now_seconds() >= maintain_at) {
+        int remaining = 0;
+        /* A failure is logged by the server and tried again later. */
+        (void)gdefweb_server_maintain(server, &remaining);
+        maintain_at = now_seconds() +
+            (remaining ? kMaintainBusy : kMaintainIdle);
       }
     }
     if (gcu_loop_run_once(gdefweb_server_loop(server), 100) != GCU_LOOP_OK) {

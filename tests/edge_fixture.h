@@ -390,6 +390,7 @@ class Edge : public ::testing::Test {
  protected:
   GDEFSTOR_Store * registry_;
   GDEFSTOR_Store * site_;
+  GDEFSTOR_KeyStore * keys_ = NULL;
   GDEFCORE_Inst * inst_;
   GDEFCORE_Host * host_ = NULL;
   GDEFWEB_Server * server_;
@@ -424,7 +425,12 @@ class Edge : public ::testing::Test {
     }
   }
 
+  /* Whether the installation keeps a key store, as the `defiant` program's
+   * does: its tenants then have subject keys. */
+  virtual bool HasKeys() const { return false; }
+
   void SetUp() override {
+    keys_ = NULL;
     registry_ = NULL;
     site_ = NULL;
     inst_ = NULL;
@@ -443,9 +449,19 @@ class Edge : public ::testing::Test {
     UnsetEnv("DEFIANT_TRUSTED_PROXIES");
     ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &registry_));
     ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_store_create(NULL, NULL, &site_));
+    if (!HasKeys()) {
+      ASSERT_EQ(GDEFCORE_OK,
+          gdefcore_inst_open(registry_, site_, root_, sizeof root_, "", 0, NULL,
+              &inst_));
+      return;
+    }
+    static GDEFSTOR_KeyCipher cipher;
+    gdefcore_subject_cipher(&cipher);
+    ASSERT_EQ(GDEFSMEMORY_OK,
+        gdefsmemory_keystore_create(NULL, &cipher, &keys_));
     ASSERT_EQ(GDEFCORE_OK,
-        gdefcore_inst_open(registry_, site_, root_, sizeof root_, "", 0, NULL,
-            &inst_));
+        gdefcore_inst_open_keys(registry_, site_, keys_, root_, sizeof root_,
+            "", 0, NULL, &inst_));
   }
 
   void TearDown() override {
@@ -453,6 +469,9 @@ class Edge : public ::testing::Test {
     gdefcore_host_destroy(host_);
     host_ = NULL;
     gdefcore_inst_destroy(inst_);
+    if (keys_ != NULL) {
+      gdefstor_keystore_destroy(keys_);
+    }
     gdefstor_store_destroy(site_);
     gdefstor_store_destroy(registry_);
     Restore("DEFIANT_LISTEN", saved_listen_, had_listen_);

@@ -66,6 +66,9 @@ class ContentAdmin : public Edge {
   char id_[GDEFCORE_PUBLIC_ID_LEN + 1];
   std::string ada_;
 
+  /* The pages run as the `defiant` program serves them, with subject keys. */
+  bool HasKeys() const override { return true; }
+
   GDEFCORE_Catalog * Catalog() {
     GDEFCORE_Catalog * catalog = NULL;
     EXPECT_EQ(GDEFCORE_OK,
@@ -1425,6 +1428,71 @@ TEST_F(ContentFields, AnUnpublishedRecordIsOfferedToWhoWorksOnItsTypeAlone) {
       "&do=save&title=Rent&customer=" + did);
   EXPECT_EQ(200, typed.status);
   EXPECT_TRUE(Has(typed.body, "must be the id of one of the entities offered")) << typed.body;
+}
+
+namespace {
+
+/* Define a type whose records are people, which the administrator may create. */
+void DefinePeople(GDEFCORE_Catalog * catalog) {
+  GDEFCORE_Field fields[2];
+  memset(fields, 0, sizeof fields);
+  const char * names[2] = {"title", "email"};
+  for (int i = 0; i < 2; i++) {
+    fields[i].size = sizeof fields[i];
+    fields[i].name = names[i];
+    fields[i].name_len = strlen(names[i]);
+  }
+  fields[1].personal = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, "site.person", 11,
+          GDEFCORE_TYPE_CONTENT | GDEFCORE_TYPE_SUBJECTS, fields, 2));
+}
+
+/* An installation with no key store, which can make no subject. */
+class ContentNoKeys : public ContentAdmin {
+ protected:
+  bool HasKeys() const override { return false; }
+};
+
+}  // namespace
+
+TEST_F(ContentAdmin, ARecordThatIsAPersonIsMadeByTheButtonWithItsSubject) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  DefinePeople(catalog);
+  for (const char * action : {"create", "read", "update", "publish"}) {
+    Allow(catalog, "site.person", action, {"admin"});
+  }
+  gdefcore_catalog_destroy(catalog);
+  const std::string path = StartNew(ada_, "site.person");
+  Reply form = Get(path.c_str(), ada_);
+  ASSERT_EQ(200, form.status) << form.body;
+  EXPECT_FALSE(Has(form.body, "name=\"email\""));
+  Reply saved = Post(path, ada_, TokenOf(form.body, "save"), "&do=publish&title=Grace");
+  EXPECT_EQ(303, saved.status) << saved.body;
+  const std::string id = path.substr(path.rfind('/') + 1);
+  char subject[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  catalog = Catalog();
+  EXPECT_EQ(GDEFCORE_OK,
+      gdefcore_entity_subject(catalog, id.data(), id.size(), subject));
+  EXPECT_NE('\0', subject[0]);
+  gdefcore_catalog_destroy(catalog);
+}
+
+TEST_F(ContentNoKeys, ARecordThatIsAPersonCannotBeMadeWithoutAKeyStore) {
+  Open();
+  GDEFCORE_Catalog * catalog = Catalog();
+  DefinePeople(catalog);
+  for (const char * action : {"create", "read"}) {
+    Allow(catalog, "site.person", action, {"admin"});
+  }
+  gdefcore_catalog_destroy(catalog);
+  Reply list = Get("/admin/content/site.person", ada_);
+  Reply made = Post("/admin/content/site.person", ada_, TokenOf(list.body, "new"), "&do=new");
+  EXPECT_EQ(303, made.status) << made.body;
+  EXPECT_EQ("/admin/content/site.person", HeaderValue(made, "Location").substr(0, 26));
+  EXPECT_TRUE(Has(Get("/admin/content/site.person", ada_).body,
+      "entities of this type cannot be made here."));
 }
 
 TEST_F(ContentFields, ARequiredGroupAndAPersonalTypeMayBeSavedUnfinished) {
