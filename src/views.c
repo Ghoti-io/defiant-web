@@ -45,6 +45,7 @@
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/request.h>
 #include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 
 #include <stdio.h>
 #include <stdlib.h>
