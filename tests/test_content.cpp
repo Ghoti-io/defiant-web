@@ -126,10 +126,6 @@ class ContentAdmin : public Edge {
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_type_define(catalog, kConfig, strlen(kConfig), GDEFCORE_TYPE_CONFIG,
             banner, 1));
-    /* A decision holds a bounded number of grants, and these tests fill the
-     * administrator's: nothing here exports, so the kit's grant makes room. */
-    ASSERT_EQ(GDEFCORE_OK,
-        gdefcore_access_revoke(catalog, "admin", 5, "Export posts", 12));
     for (const char * type : {kContent, kConfig}) {
       for (const char * action : {"create", "read", "update", "delete"}) {
         Allow(catalog, type, action, {"admin"});
