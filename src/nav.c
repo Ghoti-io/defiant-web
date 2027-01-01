@@ -36,7 +36,7 @@
 #include <ghoti.io/defiant-core/settings.h>
 #include <ghoti.io/defiant-core/siteasset.h>
 #include <ghoti.io/defiant-core/template.h>
-#include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 
 #include <string.h>
 

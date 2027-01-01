@@ -40,6 +40,12 @@ T_WHO='ViewsAdmin.WhoMayEditViewsDecidesWhatIsThereAndAnAreaWithoutItSeesNothing
 T_HOSTILE='ViewsAdmin.AHostileValueIsInertInThePageThePreviewTheListAndTheFormats'
 T_PAGE='ViewsAdmin.APagePagesAndADeleteNeedsItsNameTypedAndAFreshForm'
 T_REFUSE='ViewsAdmin.ARefusedSaveShowsTheCoresReasonAndGivesWhatWasTypedBack'
+T_RICH='ViewsAdmin.ARicherViewCannotBeSavedFromTheForm'
+T_GONE='ViewsAdmin.EveryReasonAViewIsNotThereIsOneAnswer'
+T_BUDGET='ViewsAdmin.AViewOverItsBudgetIsRefusedWithItsReasonAndOnlyToOneWhoMayRunIt'
+T_FILE='ViewsAdmin.AFileIsWrittenOnlyForAnExportGrantAndAPreviewShowsItAsATable'
+T_QUERY='ViewsAdmin.AQueryThatCannotBeReadWholeIsNotFound'
+T_AS='ViewsAdmin.APreviewRunsAsTheEditorAndSaysWhyABrokenViewDoesNotRun'
 
 # The route's own check, which is the permission, is not asked.
 PLANT_NEED_TEXT='NotThere(Get("/admin/views", reader))'
@@ -48,58 +54,109 @@ plant route-check-skipped $V testViews "$T_WHO" \
       !gdefweb_views_path(path)) {' \
   '  if (routes == NULL || !gdefweb_views_path(path)) {'
 
-# A value in the public table is written as it is.
-PLANT_NEED_TEXT='<script>alert'
-plant public-cell-not-escaped $V testViews "$T_HOSTILE" \
-  '        if (page_str(&page, "<td>") != 0 || page_esc(&page, v, n) != 0 ||' \
-  '        if (page_str(&page, "<td>") != 0 || page_add(&page, v, n) != 0 ||'
+# What the template drew is put on the admin page as its own markup.
+PLANT_NEED_TEXT='escaped in the frame'
+plant preview-not-escaped $V testViews "$T_HOSTILE" \
+  '             page_esc(page, run.body, run.body_len) != 0 ||' \
+  '             page_add(page, run.body, run.body_len) != 0 ||'
 
-# A value in a public list is written as it is.
-PLANT_NEED_TEXT='<li>&lt;script&gt;'
-plant public-list-not-escaped $V testViews "$T_HOSTILE" \
-  '        if ((col > 0 && page_str(&page, " &middot; ") != 0) || page_esc(&page, v, n) != 0) {' \
-  '        if ((col > 0 && page_str(&page, " &middot; ") != 0) || page_add(&page, v, n) != 0) {'
+# The preview's frame lets what it holds act.
+PLANT_NEED_TEXT='iframe class'
+plant preview-not-sandboxed $V testViews "$T_HOSTILE" \
+  'title=\"Preview\" sandbox "' \
+  'title=\"Preview\" "'
 
-# A value in the preview is written as it is.
-PLANT_NEED_TEXT='prev.body, "<script>alert'
-plant preview-cell-not-escaped $V testViews "$T_HOSTILE" \
-  '      if (page_str(page, "<td>") != 0 || page_esc(page, v, n) != 0 ||' \
-  '      if (page_str(page, "<td>") != 0 || page_add(page, v, n) != 0 ||'
+# The preview runs as the system, not as the editor.
+PLANT_NEED_TEXT='0 rows match'
+plant preview-as-the-system $V testViews "$T_AS" \
+  '  rc = gdefcore_viewrun(c->catalog, c->request, def->name, def->name_len, &options, &run);' \
+  '  rc = gdefcore_viewrun(c->catalog, NULL, def->name, def->name_len, &options, &run);'
 
-# A heading is written as it is.
-PLANT_NEED_TEXT='<b>Head'
-plant public-heading-not-escaped $V testViews "$T_HOSTILE" \
-  '      if (page_str(&page, "<th>") != 0 || page_esc(&page, l, n) != 0 ||' \
-  '      if (page_str(&page, "<th>") != 0 || page_add(&page, l, n) != 0 ||'
+# The preview writes the view's file, which takes an export grant.
+PLANT_NEED_TEXT='=1+1'
+plant preview-not-as-a-page $V testViews "$T_FILE" \
+  '  options.as_page = 1;' \
+  '  options.as_page = 0;'
+
+# A definition the form cannot express is saved from it all the same.
+PLANT_NEED_TEXT='read-only here'
+plant inexpressible-saved $V testViews "$T_RICH" \
+  '  if (!editable) {
+    notice = "Not saved:' \
+  '  if (0) {
+    notice = "Not saved:'
+
+# The round trip that decides what the form can express is not compared.
+PLANT_NEED_TEXT='cannot be saved from here'
+plant round-trip-not-compared $V testViews "$T_RICH" \
+  '    same = stored_n == again_n && memcmp(stored, again, stored_n) == 0;' \
+  '    same = 1;'
+
+# A view that is not there answers as one over its budget does.
+PLANT_NEED_TEXT='missing.status'
+plant not-found-as-refused $V testViews "$T_GONE" \
+  '      result = view_not_found(out);
+    } else if' \
+  '      result = view_not_found(out);
+      out->status = 422;
+    } else if'
+
+# A visitor's query sets the row budget.
+PLANT_NEED_TEXT='row_budget=1'
+plant budget-from-the-query $V testViews "$T_BUDGET" \
+  '  options.page = q->page;' \
+  '  options.page = q->page;
+  options.row_budget = query != NULL && strstr(query, "row_budget=") != NULL ? 1 : 0;'
+
+# An argument too long to read is left out, which widens what is listed.
+PLANT_NEED_TEXT='narrow?c=aaaa'
+plant over-long-argument-dropped $V testViews "$T_QUERY" \
+  '                           &value_len) != 0)) {
+      return -1;
+    }' \
+  '                           &value_len) != 0)) {
+      p += seg + (amp != NULL);
+      continue;
+    }'
+
+# A CSV is sent with no name to save it under.
+PLANT_NEED_TEXT='Content-Disposition'
+plant disposition-dropped src/server.c testViews "$T_FILE" \
+  '      pub.csp = policy;
+      pub.nosniff = 1;
+      pub.disposition = page.disposition[0] != '"'"'\0'"'"' ? page.disposition : NULL;' \
+  '      pub.csp = policy;
+      pub.nosniff = 1;
+      pub.disposition = NULL;'
 
 # A CSV or a JSON may be sniffed as a page.
 PLANT_NEED_TEXT='X-Content-Type-Options'
-plant formats-sniffable src/server.c testViews "$T_HOSTILE" \
+plant formats-sniffable src/server.c testViews "$T_FILE" \
   '      pub.csp = policy;
       pub.nosniff = 1;
-      reply_full(server, sock, page.status, page.reason, page.body, page.len, NULL, page.type,' \
+      pub.disposition' \
   '      pub.csp = policy;
       pub.nosniff = 0;
-      reply_full(server, sock, page.status, page.reason, page.body, page.len, NULL, page.type,'
+      pub.disposition'
 
 # The core's reason for a refusal is not shown.
 PLANT_NEED_TEXT='Not saved: '
 plant reason-dropped $V testViews "$T_REFUSE" \
-  '  if (reason != NULL &&
-      (page_str(&page, "<p class=\"notice\" role=\"alert\">Not saved: ") != 0 ||' \
-  '  if (0 &&
-      (page_str(&page, "<p class=\"notice\" role=\"alert\">Not saved: ") != 0 ||'
+  '    if (reason != NULL &&
+        (page_str(&page, "<p class=\"notice\" role=\"alert\">Not saved: ") != 0 ||' \
+  '    if (0 &&
+        (page_str(&page, "<p class=\"notice\" role=\"alert\">Not saved: ") != 0 ||'
 
 # A new form may replace a view that is there.
 PLANT_NEED_TEXT='a view of that name exists already'
 plant new-replaces-existing $V testViews "$T_REFUSE" \
-  '  if (entity[0] == '"'"'\0'"'"' && view_entity(c, d.name, own)) {' \
-  '  if (0 && view_entity(c, d.name, own)) {'
+  '  } else if (entity[0] == '"'"'\0'"'"' && view_entity(c, d.name, own)) {' \
+  '  } else if (0 && view_entity(c, d.name, own)) {'
 
 # A delete does not need the name typed.
 PLANT_NEED_TEXT='Nothing was changed'
 plant delete-without-the-name $V testViews "$T_PAGE" \
-  '  if (strcmp(typed, name) != 0) {' \
+  '  if (unfit || strcmp(typed, name) != 0) {' \
   '  if (0) {'
 
 # A delete form drawn before a save is still good.
@@ -107,17 +164,15 @@ PLANT_NEED_TEXT='out of date'
 plant delete-stale-accepted $V testViews "$T_PAGE" \
   '      strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
       !base_matches(c->catalog, entity, base)) {
-    return form_page(c, &d, entity, NULL,
-        "Not deleted: the form was out of date. Nothing was changed.", 0, NULL, 0, out);' \
+    return form_page(c, &d, entity, def, NULL,' \
   '      strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0) {
-    return form_page(c, &d, entity, NULL,
-        "Not deleted: the form was out of date. Nothing was changed.", 0, NULL, 0, out);'
+    return form_page(c, &d, entity, def, NULL,'
 
 # The page asked for is not the page given.
 PLANT_NEED_TEXT='the one row left'
-plant public-offset-ignored $V testViews "$T_PAGE" \
-  '      (uint64_t)(page_no - 1) * limit, &result);' \
-  '      (uint64_t)(page_no - 1) * 0, &result);'
+plant public-page-ignored $V testViews "$T_PAGE" \
+  '  options.page = q->page;' \
+  '  options.page = 1;'
 
 # The content form drops the core's words for a refused save.
 PLANT_NEED_TEXT='lines.sku'

@@ -43,7 +43,7 @@
 
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/upload.h>
-#include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-web/uploads.h>
 
 #include <filesystem>
@@ -134,7 +134,7 @@ class Close : public Edge {
     Site(id_);
     GDEFCORE_Catalog * catalog = Catalog();
     ASSERT_EQ(GDEFCORE_OK, gdefcore_upload_declare(catalog));
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare(catalog));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog));
     for (const char * label : {"Upload files", "See the files you uploaded", GDEFCORE_VIEW_EDIT_LABEL}) {
       ASSERT_EQ(GDEFCORE_OK,
@@ -376,8 +376,8 @@ TEST_F(Close, ADeveloperDeclaresTwoTypesAndAnEditorRunsThemFromTheBrowser) {
     Reply form = Get("/admin/views/new", ada_);
     Reply made = PostRaw("/admin/views/new", ada_,
         "token=" + TokenOf(form.body, "save") +
-            "&do=save&name=trips&type=site.trip&col0_field=title&col0_label=Trip&col1_field=tags" +
-            "&col1_fmt=join&format=table&limit=25");
+            "&do=save&name=trips&type=site.trip&published=1&col0_field=title&col0_label=Trip" +
+            "&col1_field=tags&format=page&limit=25");
     ASSERT_EQ(303, made.status) << made.body;
     Reply page = Get("/v/trips", ada_);
     EXPECT_EQ(200, page.status);

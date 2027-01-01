@@ -65,10 +65,8 @@ plant delete-writes-nothing src/content.c testClose "$T" \
 # Step 3: the public page of a view draws its headings and no row.
 PLANT_NEED_TEXT='the view as a page'
 plant view-page-draws-no-rows src/views.c testClose "$T" \
-  '    for (row = 0; row < gdefcore_view_result_rows(result); row++) {
-      if (page_str(&page, "<tr>") != 0) {' \
-  '    for (row = gdefcore_view_result_rows(result); row < gdefcore_view_result_rows(result); row++) {
-      if (page_str(&page, "<tr>") != 0) {'
+  '      page_add(&page, run->body, run->body_len) != 0 ||' \
+  '      page_add(&page, run->body, 0) != 0 ||'
 
 # Step 4: the layout editor does not offer the view widget.
 PLANT_NEED_TEXT='the view as a widget'

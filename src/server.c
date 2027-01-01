@@ -2348,6 +2348,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       const char * policy = gdefweb_public_csp();
       pub.csp = policy;
       pub.nosniff = 1;
+      pub.disposition = page.disposition[0] != '\0' ? page.disposition : NULL;
       reply_full(server, sock, page.status, page.reason, page.body, page.len, NULL, page.type,
           in.method, in.path, client, NULL, &pub);
     }

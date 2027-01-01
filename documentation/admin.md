@@ -97,8 +97,40 @@ who may have it. Uploads are off until the host calls `gdefweb_uploads_bind()`
 ([`uploads.h`](../include/ghoti.io/defiant-web/uploads.h)), and the `defiant`
 program does not call it.
 
-`/admin/views` edits views, which are stored lists of content, and `/v/<name>`
-serves one to a visitor. What the visitor may not see is left out.
+`/admin/views` edits views, which are stored lists of content (the core's
+view definitions), and `/v/<name>` serves one. Writing one takes the
+permission `Edit views`.
+
+The form takes a type, up to eight field paths with their headings, one
+condition, whether only published entries are listed, one sort of up to two
+fields, up to eight arguments, whether a run gives a page, CSV or JSON, the
+name of a template and the number of rows in a page. It lists the type's fields
+and the operators each takes. A definition can say more than this: a second
+condition, a condition that is dropped when its argument is not given, a rule
+for a path, what a list is trimmed to, actions, a permission, more than one
+sort. Such a view, written in code or brought in by a restore, is shown
+read-only with all it says, and a save is refused, so nothing is dropped from
+it. It can still be previewed and deleted.
+
+A preview runs the saved view as the signed-in editor, so it shows that
+person's rows and no one else's, drawn as a page whatever the view gives. It
+is shown in a sandboxed frame: what a template prints runs and posts nothing
+on the admin page.
+
+`/v/<name>` runs the published view for whoever asks. The query carries the
+arguments, `sort` and `page`; it sets no cap and no row budget. A page is the
+site's shell around what the view's template drew. A CSV or JSON view is sent
+as a download and needs the `export` permission. The answers are:
+
+- 200 with the rows the reader may see;
+- 404 where there is no view for this reader, whatever the reason (none of
+  that name, unpublished, not permitted, a filter on a field they may not
+  read), and for a query that does not decode or holds a value longer than 256
+  bytes, which is never left out;
+- 422 with the reason where the result is over the site's row budget or more
+  than one run holds.
+
+Nothing is cached: every response is `Cache-Control: no-store`.
 
 ## Templates
 

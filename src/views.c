@@ -21,17 +21,26 @@
 /**
  * @file
  *
- * Views in the browser (CAP-2). /admin/views lists the stored views and draws
- * one form for a view: its type, condition, sort, columns, arguments, set format
- * and page size, with the fields of the chosen type and the operators and
- * formatters each kind takes written beside it, from the core's own tables.
- * Every action is a signed form that works with scripts off. A save is one
- * changeset that the core validates, so a refusal comes back with the core's
- * words and the form is drawn again with what was typed. A preview runs the saved
- * view as the signed-in editor with example argument values. /v/<name> serves a
- * view to a visitor through the access filter. Who may write a view is the
- * permission GDEFCORE_VIEW_EDIT, which the core asks of the changeset as well as
- * the route.
+ * Views in the browser (CAP-2). /admin/views lists the stored view definitions
+ * and draws one form for a view: its type, up to eight paths with headings, one
+ * condition, whether only published entries are listed, one sort of up to two
+ * keys, arguments, what a run gives, the template and the page size, with the
+ * type's fields and the operators each takes written beside it. Every action is
+ * a signed form that works with scripts off. A save is one changeset that the
+ * core validates, so a refusal comes back with the core's words and the form is
+ * drawn again with what was typed.
+ *
+ * A stored definition may say more than the form can. It is shown read-only
+ * and is not saved from here: the form is filled from it, a definition is built
+ * from the filled form, and unless gdefcore_viewdef_explain() gives one text
+ * for both, saving would drop something.
+ *
+ * A preview runs the saved view as the signed-in editor with example argument
+ * values, and shows what it drew in a sandboxed frame: a template is site data
+ * and nothing it prints acts on the admin page. /v/<name> serves a view to a
+ * visitor (gdefcore_viewrun()). Who may write a view is the permission
+ * GDEFCORE_VIEW_EDIT, which the core asks of the changeset as well as the
+ * route.
  */
 
 #include "views.h"
@@ -44,20 +53,27 @@
 #include <ghoti.io/defiant-core/message.h>
 #include <ghoti.io/defiant-core/negotiate.h>
 #include <ghoti.io/defiant-core/request.h>
-#include <ghoti.io/defiant-core/view.h>
 #include <ghoti.io/defiant-core/viewdef.h>
+#include <ghoti.io/defiant-core/viewrun.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define VIEWS_BASE "/admin/views"
-#define VIEWS_COLS 8
-#define VIEWS_ARGS 4
+#define VIEWS_PATHS 8
+#define VIEWS_ARGS 8
 #define VIEWS_NAME_MAX 64
+#define VIEWS_TYPE_MAX 128
 #define VIEWS_COND_MAX 2048
-#define VIEWS_SHORT 128
+/* A value of a query, and of an argument: the most a visitor may send. */
+#define VIEWS_VALUE_MAX 256
 #define VIEWS_LIMIT_DEFAULT 25
+/* The most values one run is given (viewrun.h). */
+#define VIEWS_QUERY_MAX (GDEFCORE_VIEWDEF_MAX_ARGS * 4)
+
+static const char kPublished[] = "(= state \"published\")";
+static const char kViewType[] = GDEFCORE_VIEWDEF_TYPE;
 
 struct Ctx {
   const GDEFWEB_Allocator * alloc;
@@ -73,31 +89,32 @@ struct Ctx {
 /* What the form says, as text, so that a refused form is drawn again with it. */
 struct Draft {
   char name[VIEWS_NAME_MAX + 1];
-  char type[VIEWS_SHORT];
+  char type[VIEWS_TYPE_MAX + 1];
   char condition[VIEWS_COND_MAX + 1];
-  char sort[VIEWS_SHORT];
-  char sort2[VIEWS_SHORT];
+  int published;
+  char sort[GDEFCORE_VIEWDEF_MAX_PATH + 1];
+  char sort2[GDEFCORE_VIEWDEF_MAX_PATH + 1];
   int desc;
   int desc2;
   int format;
-  char limit[16];
+  char tmpl[GDEFCORE_VIEWDEF_MAX_LABEL + 1];
+  char limit[24];
   size_t ncol;
   struct {
-    char field[VIEWS_SHORT];
-    char formatter[VIEWS_SHORT];
-    char label[VIEWS_SHORT];
-  } col[VIEWS_COLS];
+    char path[GDEFCORE_VIEWDEF_MAX_PATH + 1];
+    char label[GDEFCORE_VIEWDEF_MAX_LABEL + 1];
+  } col[VIEWS_PATHS];
   size_t narg;
   struct {
-    char name[VIEWS_SHORT];
+    char name[VIEWS_NAME_MAX + 1];
     int source;
-    char fixed[VIEWS_SHORT];
+    char value[VIEWS_VALUE_MAX + 1];
   } arg[VIEWS_ARGS];
-  int too_long; /* a value did not fit what the form allows */
+  int unfit; /* a value the form's inputs cannot hold */
 };
 
 static const char * const kSourceName[] = {"", "url", "exposed", "principal", "fixed"};
-static const char * const kFormatName[] = {"", "table", "list", "csv", "json"};
+static const char * const kFormatName[] = {"page", "csv", "json"};
 
 /* ---- small helpers ------------------------------------------------------------ */
 
@@ -115,24 +132,54 @@ static int name_segment_ok(const char * s, size_t n) {
   return 1;
 }
 
-static int copy_in(char * dst, size_t cap, const char * s, size_t n, int * too_long) {
+/* @p n bytes of @p s as text of at most @p cap bytes, NUL included. One that
+ * does not fit, or holds a zero byte, or a line break where the input is one
+ * line, sets @p unfit: a save of it is refused, never cut. */
+static void fit(char * dst, size_t cap, const char * s, size_t n, int one_line,
+    int * unfit) {
+  size_t i;
   if (n >= cap) {
-    *too_long = 1;
+    *unfit = 1;
     n = cap - 1;
   }
-  memcpy(dst, s, n);
+  for (i = 0; i < n; i++) {
+    if (s[i] == '\0' || (one_line && (s[i] == '\r' || s[i] == '\n'))) {
+      *unfit = 1;
+    }
+  }
+  if (n > 0) {
+    memcpy(dst, s, n);
+  }
   dst[n] = '\0';
-  return 0;
 }
 
 /* The posted value of @p name, copied into @p dst; an absent value is empty. */
 static void body_text(const char * body, size_t body_len, const char * name, char * dst,
-    size_t cap, int * too_long) {
+    size_t cap, int * unfit) {
   char * v = NULL;
   size_t n = 0;
   dst[0] = '\0';
   if (form_field_alloc(body, body_len, name, 0, &v, &n) == 0) {
-    (void)copy_in(dst, cap, v, n, too_long);
+    fit(dst, cap, v, n, 1, unfit);
+  }
+  free(v);
+}
+
+/* The posted condition. A text area sends each line break as CR LF. */
+static void body_condition(const char * body, size_t body_len, char * dst, size_t cap,
+    int * unfit) {
+  char * v = NULL;
+  size_t n = 0;
+  size_t at = 0;
+  size_t i;
+  dst[0] = '\0';
+  if (form_field_alloc(body, body_len, "condition", 0, &v, &n) == 0) {
+    for (i = 0; i < n; i++) {
+      if (v[i] != '\r' || i + 1 >= n || v[i + 1] != '\n') {
+        v[at++] = v[i];
+      }
+    }
+    fit(dst, cap, v, at, 0, unfit);
   }
   free(v);
 }
@@ -247,8 +294,8 @@ static int view_entity(struct Ctx * c, const char * name, char id[GDEFCORE_PUBLI
   size_t count = 0;
   size_t i;
   int found = 0;
-  if (gdefcore_entity_ids(c->catalog, GDEFCORE_VIEW_TYPE, sizeof GDEFCORE_VIEW_TYPE - 1, &ids,
-          &count) != GDEFCORE_OK) {
+  if (gdefcore_entity_ids(c->catalog, kViewType, sizeof kViewType - 1, &ids, &count) !=
+      GDEFCORE_OK) {
     return 0;
   }
   for (i = 0; i < count && !found; i++) {
@@ -258,7 +305,7 @@ static int view_entity(struct Ctx * c, const char * name, char id[GDEFCORE_PUBLI
     if (strlen(ids[i]) != GDEFCORE_PUBLIC_ID_LEN) {
       continue;
     }
-    if (gdefcore_entity_values(c->catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i],
+    if (gdefcore_entity_values(c->catalog, NULL, GDEFCORE_VIEW_CURRENT, ids[i],
             GDEFCORE_PUBLIC_ID_LEN, "en", 2, "name", 4, &texts, &lens, &n) == GDEFCORE_OK) {
       if (n > 0 && lens[0] == strlen(name) && memcmp(texts[0], name, lens[0]) == 0) {
         memcpy(id, ids[i], GDEFCORE_PUBLIC_ID_LEN + 1);
@@ -296,112 +343,138 @@ static int source_of(const char * s) {
 
 static int format_of(const char * s) {
   int i;
-  for (i = 1; i <= 4; i++) {
+  for (i = 0; i < 3; i++) {
     if (strcmp(s, kFormatName[i]) == 0) {
       return i;
     }
   }
-  return 0;
+  return -1;
+}
+
+static void draft_new(struct Draft * d) {
+  memset(d, 0, sizeof *d);
+  d->published = 1;
+  d->format = GDEFCORE_VIEWDEF_PAGE;
+  snprintf(d->limit, sizeof d->limit, "%d", VIEWS_LIMIT_DEFAULT);
 }
 
 static void draft_from_body(struct Draft * d, const char * body, size_t body_len) {
   size_t i;
   char key[32];
-  char text[VIEWS_SHORT];
+  char text[16];
   memset(d, 0, sizeof *d);
-  body_text(body, body_len, "name", d->name, sizeof d->name, &d->too_long);
-  body_text(body, body_len, "type", d->type, sizeof d->type, &d->too_long);
-  body_text(body, body_len, "condition", d->condition, sizeof d->condition, &d->too_long);
-  body_text(body, body_len, "sort", d->sort, sizeof d->sort, &d->too_long);
-  body_text(body, body_len, "sort2", d->sort2, sizeof d->sort2, &d->too_long);
+  body_text(body, body_len, "name", d->name, sizeof d->name, &d->unfit);
+  body_text(body, body_len, "type", d->type, sizeof d->type, &d->unfit);
+  body_condition(body, body_len, d->condition, sizeof d->condition, &d->unfit);
+  d->published = body_has(body, body_len, "published");
+  body_text(body, body_len, "sort", d->sort, sizeof d->sort, &d->unfit);
+  body_text(body, body_len, "sort2", d->sort2, sizeof d->sort2, &d->unfit);
   d->desc = body_has(body, body_len, "desc");
   d->desc2 = body_has(body, body_len, "desc2");
-  body_text(body, body_len, "format", text, sizeof text, &d->too_long);
+  body_text(body, body_len, "format", text, sizeof text, &d->unfit);
   d->format = format_of(text);
-  body_text(body, body_len, "limit", d->limit, sizeof d->limit, &d->too_long);
-  for (i = 0; i < VIEWS_COLS; i++) {
-    char field[VIEWS_SHORT];
+  body_text(body, body_len, "template", d->tmpl, sizeof d->tmpl, &d->unfit);
+  body_text(body, body_len, "limit", d->limit, sizeof d->limit, &d->unfit);
+  for (i = 0; i < VIEWS_PATHS; i++) {
     snprintf(key, sizeof key, "col%zu_field", i);
-    body_text(body, body_len, key, field, sizeof field, &d->too_long);
-    if (field[0] == '\0') {
-      continue;
-    }
-    memcpy(d->col[d->ncol].field, field, sizeof field);
-    snprintf(key, sizeof key, "col%zu_fmt", i);
-    body_text(body, body_len, key, d->col[d->ncol].formatter,
-        sizeof d->col[d->ncol].formatter, &d->too_long);
+    body_text(body, body_len, key, d->col[d->ncol].path, sizeof d->col[0].path, &d->unfit);
     snprintf(key, sizeof key, "col%zu_label", i);
-    body_text(body, body_len, key, d->col[d->ncol].label, sizeof d->col[d->ncol].label,
-        &d->too_long);
-    d->ncol += 1;
+    body_text(body, body_len, key, d->col[d->ncol].label, sizeof d->col[0].label, &d->unfit);
+    if (d->col[d->ncol].path[0] != '\0' || d->col[d->ncol].label[0] != '\0') {
+      d->ncol += 1;
+    }
   }
   for (i = 0; i < VIEWS_ARGS; i++) {
-    char name[VIEWS_SHORT];
     snprintf(key, sizeof key, "arg%zu_name", i);
-    body_text(body, body_len, key, name, sizeof name, &d->too_long);
-    if (name[0] == '\0') {
-      continue;
-    }
-    memcpy(d->arg[d->narg].name, name, sizeof name);
+    body_text(body, body_len, key, d->arg[d->narg].name, sizeof d->arg[0].name, &d->unfit);
     snprintf(key, sizeof key, "arg%zu_source", i);
-    body_text(body, body_len, key, text, sizeof text, &d->too_long);
+    body_text(body, body_len, key, text, sizeof text, &d->unfit);
     d->arg[d->narg].source = source_of(text);
     snprintf(key, sizeof key, "arg%zu_fixed", i);
-    body_text(body, body_len, key, d->arg[d->narg].fixed, sizeof d->arg[d->narg].fixed,
-        &d->too_long);
-    d->narg += 1;
+    body_text(body, body_len, key, d->arg[d->narg].value, sizeof d->arg[0].value, &d->unfit);
+    if (d->arg[d->narg].name[0] != '\0' || d->arg[d->narg].value[0] != '\0') {
+      d->narg += 1;
+    }
   }
 }
 
-static void draft_from_def(struct Draft * d, const GDEFCORE_View_Def * def) {
+/* The form as filled from a stored definition. What the form has no input for
+ * is left out here and found by expressible(). */
+static void draft_from_def(struct Draft * d, const GDEFCORE_ViewDef * def) {
   size_t i;
-  int ignore = 0;
+  int * unfit;
   memset(d, 0, sizeof *d);
-  (void)copy_in(d->name, sizeof d->name, def->name, def->name_len, &ignore);
-  (void)copy_in(d->type, sizeof d->type, def->type, def->type_len, &ignore);
-  if (def->condition != NULL) {
-    (void)copy_in(d->condition, sizeof d->condition, def->condition, def->condition_len,
-        &ignore);
-  }
-  if (def->sort != NULL) {
-    (void)copy_in(d->sort, sizeof d->sort, def->sort, def->sort_len, &ignore);
-  }
-  if (def->sort2 != NULL) {
-    (void)copy_in(d->sort2, sizeof d->sort2, def->sort2, def->sort2_len, &ignore);
-  }
-  d->desc = def->sort_descending;
-  d->desc2 = def->sort2_descending;
+  unfit = &d->unfit;
+  fit(d->name, sizeof d->name, def->name, def->name_len, 1, unfit);
+  fit(d->type, sizeof d->type, def->base, def->base_len, 1, unfit);
+  fit(d->tmpl, sizeof d->tmpl, def->template_name, def->template_name_len, 1, unfit);
   d->format = def->format;
-  snprintf(d->limit, sizeof d->limit, "%llu", (unsigned long long)def->limit);
-  for (i = 0; i < def->column_count && i < VIEWS_COLS; i++) {
-    const GDEFCORE_View_Column * col = &def->columns[i];
-    (void)copy_in(d->col[i].field, sizeof d->col[i].field, col->field, col->field_len, &ignore);
-    if (col->formatter != NULL) {
-      (void)copy_in(d->col[i].formatter, sizeof d->col[i].formatter, col->formatter,
-          col->formatter_len, &ignore);
+  snprintf(d->limit, sizeof d->limit, "%llu", (unsigned long long)def->page_size);
+  for (i = 0; i < def->filter_count; i++) {
+    const GDEFCORE_ViewDef_Filter * f = &def->filters[i];
+    if (f->condition == NULL || f->optional) {
+      continue;
     }
-    if (col->label != NULL) {
-      (void)copy_in(d->col[i].label, sizeof d->col[i].label, col->label, col->label_len,
-          &ignore);
+    if (!d->published && f->condition_len == sizeof kPublished - 1 &&
+        memcmp(f->condition, kPublished, f->condition_len) == 0) {
+      d->published = 1;
+    } else if (d->condition[0] == '\0') {
+      fit(d->condition, sizeof d->condition, f->condition, f->condition_len, 0, unfit);
+      /* A browser would send a lone CR back as a line feed. */
+      if (memchr(f->condition, '\r', f->condition_len) != NULL) {
+        d->unfit = 1;
+      }
     }
+  }
+  if (def->sort_count > 0) {
+    const GDEFCORE_ViewDef_Sort * sort = &def->sorts[0];
+    if (sort->key_count > 0) {
+      fit(d->sort, sizeof d->sort, sort->keys[0].path, sort->keys[0].path_len, 1, unfit);
+      d->desc = sort->keys[0].descending != 0;
+    }
+    if (sort->key_count > 1) {
+      fit(d->sort2, sizeof d->sort2, sort->keys[1].path, sort->keys[1].path_len, 1, unfit);
+      d->desc2 = sort->keys[1].descending != 0;
+    }
+  }
+  for (i = 0; i < def->field_count && i < VIEWS_PATHS; i++) {
+    const GDEFCORE_ViewDef_Field * f = &def->fields[i];
+    fit(d->col[i].path, sizeof d->col[i].path, f->path, f->path_len, 1, unfit);
+    fit(d->col[i].label, sizeof d->col[i].label, f->label, f->label_len, 1, unfit);
     d->ncol += 1;
   }
   for (i = 0; i < def->arg_count && i < VIEWS_ARGS; i++) {
-    const GDEFCORE_View_Arg * a = &def->args[i];
-    (void)copy_in(d->arg[i].name, sizeof d->arg[i].name, a->name, a->name_len, &ignore);
+    const GDEFCORE_ViewDef_Arg * a = &def->args[i];
+    fit(d->arg[i].name, sizeof d->arg[i].name, a->name, a->name_len, 1, unfit);
     d->arg[i].source = a->source;
-    if (a->fixed != NULL) {
-      (void)copy_in(d->arg[i].fixed, sizeof d->arg[i].fixed, a->fixed, a->fixed_len, &ignore);
-    }
+    fit(d->arg[i].value, sizeof d->arg[i].value, a->value, a->value_len, 1, unfit);
     d->narg += 1;
   }
 }
 
 struct Built {
-  GDEFCORE_View_Column cols[VIEWS_COLS];
-  GDEFCORE_View_Arg args[VIEWS_ARGS];
-  GDEFCORE_View_Def def;
+  GDEFCORE_ViewDef_Field fields[VIEWS_PATHS];
+  GDEFCORE_ViewDef_Filter filters[2];
+  GDEFCORE_ViewDef_SortKey keys[2];
+  GDEFCORE_ViewDef_Sort sort;
+  GDEFCORE_ViewDef_Arg args[VIEWS_ARGS];
+  GDEFCORE_ViewDef def;
 };
+
+static void add_filter(struct Built * b, const char * condition) {
+  GDEFCORE_ViewDef_Filter * f = &b->filters[b->def.filter_count++];
+  f->size = sizeof *f;
+  f->condition = condition;
+  f->condition_len = strlen(condition);
+}
+
+static void add_key(struct Built * b, const char * path, int descending) {
+  GDEFCORE_ViewDef_SortKey * k = &b->keys[b->sort.key_count++];
+  k->size = sizeof *k;
+  k->path = path;
+  k->path_len = strlen(path);
+  k->descending = descending;
+}
 
 /* The core's definition of what the draft says. A limit that is not a number is
  * 0, which the core refuses with its reason. */
@@ -410,42 +483,83 @@ static void build_def(const struct Draft * d, struct Built * b) {
   char * end = NULL;
   unsigned long long limit = strtoull(d->limit, &end, 10);
   memset(b, 0, sizeof *b);
+  b->def.size = sizeof b->def;
+  b->def.name = d->name;
+  b->def.name_len = strlen(d->name);
+  b->def.base = d->type;
+  b->def.base_len = strlen(d->type);
   for (i = 0; i < d->ncol; i++) {
-    b->cols[i].size = sizeof b->cols[i];
-    b->cols[i].field = d->col[i].field;
-    b->cols[i].field_len = strlen(d->col[i].field);
-    b->cols[i].formatter = d->col[i].formatter;
-    b->cols[i].formatter_len = strlen(d->col[i].formatter);
-    b->cols[i].label = d->col[i].label;
-    b->cols[i].label_len = strlen(d->col[i].label);
+    b->fields[i].size = sizeof b->fields[i];
+    b->fields[i].path = d->col[i].path;
+    b->fields[i].path_len = strlen(d->col[i].path);
+    b->fields[i].label = d->col[i].label;
+    b->fields[i].label_len = strlen(d->col[i].label);
+  }
+  b->def.fields = b->fields;
+  b->def.field_count = d->ncol;
+  if (d->published) {
+    add_filter(b, kPublished);
+  }
+  if (d->condition[0] != '\0') {
+    add_filter(b, d->condition);
+  }
+  b->def.filters = b->filters;
+  if (d->sort[0] != '\0' || d->sort2[0] != '\0') {
+    add_key(b, d->sort, d->desc);
+    if (d->sort2[0] != '\0') {
+      add_key(b, d->sort2, d->desc2);
+    }
+    b->sort.size = sizeof b->sort;
+    b->sort.name = "default";
+    b->sort.name_len = 7;
+    b->sort.label = "Default";
+    b->sort.label_len = 7;
+    b->sort.keys = b->keys;
+    b->def.sorts = &b->sort;
+    b->def.sort_count = 1;
   }
   for (i = 0; i < d->narg; i++) {
     b->args[i].size = sizeof b->args[i];
     b->args[i].name = d->arg[i].name;
     b->args[i].name_len = strlen(d->arg[i].name);
     b->args[i].source = d->arg[i].source;
-    b->args[i].fixed = d->arg[i].fixed;
-    b->args[i].fixed_len = strlen(d->arg[i].fixed);
+    b->args[i].value = d->arg[i].value;
+    b->args[i].value_len = strlen(d->arg[i].value);
   }
-  b->def.size = sizeof b->def;
-  b->def.name = d->name;
-  b->def.name_len = strlen(d->name);
-  b->def.type = d->type;
-  b->def.type_len = strlen(d->type);
-  b->def.condition = d->condition;
-  b->def.condition_len = strlen(d->condition);
-  b->def.sort = d->sort;
-  b->def.sort_len = strlen(d->sort);
-  b->def.sort_descending = d->desc;
-  b->def.sort2 = d->sort2;
-  b->def.sort2_len = strlen(d->sort2);
-  b->def.sort2_descending = d->desc2;
-  b->def.columns = b->cols;
-  b->def.column_count = d->ncol;
-  b->def.args = d->narg > 0 ? b->args : NULL;
+  b->def.args = b->args;
   b->def.arg_count = d->narg;
   b->def.format = d->format;
-  b->def.limit = (end != NULL && *end == '\0' && d->limit[0] != '\0') ? limit : 0;
+  b->def.template_name = d->tmpl;
+  b->def.template_name_len = strlen(d->tmpl);
+  b->def.page_size = (end != NULL && *end == '\0' && d->limit[0] != '\0') ? limit : 0;
+}
+
+/* Whether a save from the form filled from @p def would keep all it says: 1,
+ * 0 (the view is read-only here), or -1 when it cannot be told. */
+static int expressible(struct Ctx * c, const GDEFCORE_ViewDef * def) {
+  struct Draft d;
+  struct Built b;
+  char * stored = NULL;
+  char * again = NULL;
+  size_t stored_n = 0;
+  size_t again_n = 0;
+  GDEFCORE_Result rc;
+  int same = 0;
+  draft_from_def(&d, def);
+  if (d.unfit) {
+    return 0;
+  }
+  build_def(&d, &b);
+  rc = gdefcore_viewdef_explain(c->catalog, def, &stored, &stored_n, NULL, 0);
+  if (rc == GDEFCORE_OK) {
+    rc = gdefcore_viewdef_explain(c->catalog, &b.def, &again, &again_n, NULL, 0);
+  }
+  if (rc == GDEFCORE_OK) {
+    same = stored_n == again_n && memcmp(stored, again, stored_n) == 0;
+  }
+  gdefcore_text_free(c->catalog, stored);
+  gdefcore_text_free(c->catalog, again);
+  return rc == GDEFCORE_OK || rc == GDEFCORE_ERR_INVALID ? same : -1;
 }
 
 /* ---- drawing ----------------------------------------------------------------- */
@@ -482,8 +596,8 @@ static int select_of(struct Page * page, const char * name, const char * const *
   return page_str(page, "</select>");
 }
 
-/* What may be written for the type: each field with its kind and the operators
- * and formatters that kind takes, from the core's own tables. */
+/* What may be written for the type: each field and the operators its kind takes,
+ * from the core's own table. */
 static int field_table(struct Ctx * c, struct Page * page, const char * type) {
   size_t count = 0;
   size_t i;
@@ -493,7 +607,7 @@ static int field_table(struct Ctx * c, struct Page * page, const char * type) {
   }
   if (page_str(page, "<h2>Fields of ") != 0 || page_esc(page, type, strlen(type)) != 0 ||
       page_str(page, "</h2><table><thead><tr><th>Field</th><th>Operators</th>"
-                     "<th>Formatters</th></tr></thead><tbody>") != 0) {
+                     "</tr></thead><tbody>") != 0) {
     return -1;
   }
   for (i = 0; i < count; i++) {
@@ -501,7 +615,6 @@ static int field_table(struct Ctx * c, struct Page * page, const char * type) {
     size_t n;
     size_t k;
     const char * const * ops;
-    const char * const * fmts;
     memset(&info, 0, sizeof info);
     info.size = sizeof info;
     if (gdefcore_type_tree_field(c->catalog, type, strlen(type), i, &info) != GDEFCORE_OK) {
@@ -511,34 +624,19 @@ static int field_table(struct Ctx * c, struct Page * page, const char * type) {
         page_str(page, "</td><td>") != 0) {
       return -1;
     }
-    if (info.type == GDEFSTOR_FIELD_GROUP || info.depth > 0) {
+    if (info.type == GDEFSTOR_FIELD_GROUP) {
       if (page_str(page, "not in a condition") != 0) {
-        return -1;
-      }
-    } else if (info.personal) {
-      if (page_str(page, "personal: not shown") != 0) {
         return -1;
       }
     } else {
       ops = gdefcore_view_operators(info.type, &n);
       for (k = 0; k < n; k++) {
-        if ((k > 0 && page_str(page, " ") != 0) || page_esc(page, ops[k], strlen(ops[k])) != 0) {
-          return -1;
+        /* A personal value is compared for equality only. */
+        if (info.personal && strcmp(ops[k], "=") != 0 && strcmp(ops[k], "!=") != 0 &&
+            strcmp(ops[k], "in") != 0) {
+          continue;
         }
-      }
-    }
-    if (page_str(page, "</td><td>") != 0) {
-      return -1;
-    }
-    if (info.personal) {
-      if (page_str(page, "none") != 0) {
-        return -1;
-      }
-    } else {
-      fmts = gdefcore_view_formatters(info.type, info.many || info.depth > 0, &n);
-      for (k = 0; k < n; k++) {
-        if ((k > 0 && page_str(page, " ") != 0) ||
-            page_esc(page, fmts[k], strlen(fmts[k])) != 0) {
+        if ((k > 0 && page_str(page, " ") != 0) || page_esc(page, ops[k], strlen(ops[k])) != 0) {
           return -1;
         }
       }
@@ -550,110 +648,212 @@ static int field_table(struct Ctx * c, struct Page * page, const char * type) {
   return page_str(page, "</tbody></table>");
 }
 
-/* A view's preview: the saved view run as the signed-in editor. */
-static int preview_section(struct Ctx * c, struct Page * page, const struct Draft * d,
+/* A view's preview: the saved view run as the signed-in editor. What the
+ * template drew goes in a frame that runs nothing and posts nothing. */
+static int preview_section(struct Ctx * c, struct Page * page, const GDEFCORE_ViewDef * def,
     const char * body, size_t body_len) {
-  GDEFCORE_View_Param params[VIEWS_ARGS];
-  char values[VIEWS_ARGS][VIEWS_SHORT];
-  GDEFCORE_View_Result * result = NULL;
+  GDEFCORE_ViewRun_Value values[GDEFCORE_VIEWDEF_MAX_ARGS];
+  char texts[GDEFCORE_VIEWDEF_MAX_ARGS][VIEWS_VALUE_MAX + 1];
+  GDEFCORE_ViewRun_Options options;
+  GDEFCORE_ViewRun_Result run;
   size_t i;
-  size_t row;
-  size_t col;
-  size_t n_params = 0;
+  size_t n = 0;
+  int unfit = 0;
+  int failed;
   GDEFCORE_Result rc;
-  int ignore = 0;
-  for (i = 0; i < d->narg; i++) {
-    char key[32];
-    if (d->arg[i].source != GDEFCORE_VIEW_SOURCE_URL &&
-        d->arg[i].source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
-      continue;
-    }
-    snprintf(key, sizeof key, "p_%s", d->arg[i].name);
-    body_text(body, body_len, key, values[n_params], sizeof values[n_params], &ignore);
-    if (values[n_params][0] == '\0') {
-      continue;
-    }
-    memset(&params[n_params], 0, sizeof params[n_params]);
-    params[n_params].size = sizeof params[n_params];
-    params[n_params].name = d->arg[i].name;
-    params[n_params].name_len = strlen(d->arg[i].name);
-    params[n_params].value = values[n_params];
-    params[n_params].value_len = strlen(values[n_params]);
-    n_params += 1;
-  }
-  rc = gdefcore_view_run(c->catalog, c->request, d->name, strlen(d->name), params, n_params, 0,
-      &result);
   if (page_str(page, "<h2>Preview</h2>") != 0) {
-    gdefcore_view_result_free(result);
     return -1;
   }
-  if (rc != GDEFCORE_OK) {
-    gdefcore_view_result_free(result);
-    return page_str(page, "<p>The saved view does not run.</p>");
-  }
-  if (page_str(page, "<p>") != 0) {
-    gdefcore_view_result_free(result);
-    return -1;
-  }
-  {
-    char count[48];
-    snprintf(count, sizeof count, "%llu rows match; the first %zu are shown.",
-        (unsigned long long)gdefcore_view_result_total(result),
-        gdefcore_view_result_rows(result));
-    if (page_str(page, count) != 0 || page_str(page, "</p><table><thead><tr>") != 0) {
-      gdefcore_view_result_free(result);
-      return -1;
+  for (i = 0; i < def->arg_count && n < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
+    const GDEFCORE_ViewDef_Arg * a = &def->args[i];
+    char key[VIEWS_NAME_MAX + 4];
+    if (a->source != GDEFCORE_VIEW_SOURCE_URL && a->source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
+      continue;
     }
-  }
-  for (col = 0; col < gdefcore_view_result_columns(result); col++) {
-    size_t n = 0;
-    const char * l = gdefcore_view_result_label(result, col, &n);
-    if (page_str(page, "<th>") != 0 || page_esc(page, l, n) != 0 ||
-        page_str(page, "</th>") != 0) {
-      gdefcore_view_result_free(result);
-      return -1;
+    snprintf(key, sizeof key, "p_%.*s", (int)a->name_len, a->name);
+    body_text(body, body_len, key, texts[n], sizeof texts[n], &unfit);
+    if (texts[n][0] == '\0') {
+      continue;
     }
+    memset(&values[n], 0, sizeof values[n]);
+    values[n].size = sizeof values[n];
+    values[n].name = a->name;
+    values[n].name_len = a->name_len;
+    values[n].value = texts[n];
+    values[n].value_len = strlen(texts[n]);
+    n += 1;
   }
-  if (page_str(page, "</tr></thead><tbody>") != 0) {
-    gdefcore_view_result_free(result);
-    return -1;
+  if (unfit) {
+    return page_str(page, "<p>An example value is longer than a view takes.</p>");
   }
-  for (row = 0; row < gdefcore_view_result_rows(result); row++) {
-    if (page_str(page, "<tr>") != 0) {
-      gdefcore_view_result_free(result);
-      return -1;
+  memset(&options, 0, sizeof options);
+  options.size = sizeof options;
+  options.values = values;
+  options.value_count = n;
+  options.as_page = 1;
+  memset(&run, 0, sizeof run);
+  run.size = sizeof run;
+  rc = gdefcore_viewrun(c->catalog, c->request, def->name, def->name_len, &options, &run);
+  if (rc == GDEFCORE_OK) {
+    char count[64];
+    snprintf(count, sizeof count, "<p>%llu rows match; %llu are shown.</p>",
+        (unsigned long long)run.total, (unsigned long long)run.rows);
+    failed = page_str(page, count) != 0 ||
+             page_str(page, "<iframe class=\"preview\" title=\"Preview\" sandbox "
+                            "width=\"100%\" height=\"400\" srcdoc=\"") != 0 ||
+             page_esc(page, run.body, run.body_len) != 0 ||
+             page_str(page, "\"></iframe>") != 0;
+  } else if (run.refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
+             run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
+    failed = page_str(page, "<p>") != 0 ||
+             page_esc(page, run.refusal_text, strlen(run.refusal_text)) != 0 ||
+             page_str(page, "</p>") != 0;
+  } else if (run.refusal == GDEFCORE_VIEWRUN_NOT_FOUND) {
+    char why[512];
+    why[0] = '\0';
+    if (gdefcore_viewdef_validate(c->catalog, def, why, sizeof why) != GDEFCORE_OK &&
+        why[0] != '\0') {
+      failed = page_str(page, "<p>The saved view does not run: ") != 0 ||
+               page_esc(page, why, strlen(why)) != 0 || page_str(page, "</p>") != 0;
+    } else {
+      failed = page_str(page, "<p>The saved view shows you nothing.</p>") != 0;
     }
-    for (col = 0; col < gdefcore_view_result_columns(result); col++) {
-      size_t n = 0;
-      const char * v = gdefcore_view_result_cell(result, row, col, &n);
-      if (page_str(page, "<td>") != 0 || page_esc(page, v, n) != 0 ||
-          page_str(page, "</td>") != 0) {
-        gdefcore_view_result_free(result);
-        return -1;
-      }
-    }
-    if (page_str(page, "</tr>") != 0) {
-      gdefcore_view_result_free(result);
-      return -1;
-    }
+  } else {
+    failed = rc == GDEFCORE_ERR_OOM ||
+             page_str(page, "<p>The saved view does not run.</p>") != 0;
   }
-  gdefcore_view_result_free(result);
-  return page_str(page, "</tbody></table>");
+  gdefcore_viewrun_result_free(c->catalog, &run);
+  return failed ? -1 : 0;
 }
 
-/* The form of a view: new when @p entity is empty. @p reason is the core's
- * refusal, drawn above the buttons; @p preview_body the posted preview values. */
+/* Why a view is read-only here, and all it says. */
+static int read_only_note(struct Ctx * c, struct Page * page, const GDEFCORE_ViewDef * def) {
+  char why[512];
+  char * text = NULL;
+  size_t n = 0;
+  int failed;
+  why[0] = '\0';
+  if (page_str(page, "<p class=\"notice\">This view says more than this form can. It is "
+                     "shown read-only and cannot be saved from here.</p>") != 0) {
+    return -1;
+  }
+  if (gdefcore_viewdef_explain(c->catalog, def, &text, &n, why, sizeof why) != GDEFCORE_OK) {
+    return why[0] != '\0' && (page_str(page, "<p>The view does not run now: ") != 0 ||
+                                 page_esc(page, why, strlen(why)) != 0 ||
+                                 page_str(page, "</p>") != 0)
+               ? -1
+               : 0;
+  }
+  failed = page_str(page, "<p>What it says:</p><pre>") != 0 || page_esc(page, text, n) != 0 ||
+           page_str(page, "</pre>") != 0;
+  gdefcore_text_free(c->catalog, text);
+  return failed ? -1 : 0;
+}
+
+static int checkbox(struct Page * page, const char * name, int on, const char * label) {
+  return page_str(page, "<p><label><input type=\"checkbox\" value=\"1\"") != 0 ||
+         attr(page, "name", name) != 0 || (on && page_str(page, " checked") != 0) ||
+         page_str(page, "> ") != 0 || page_str(page, label) != 0 ||
+         page_str(page, "</label></p>") != 0;
+}
+
+/* The inputs of the view's form, from @p d. */
+static int form_inputs(struct Page * page, const struct Draft * d, int named) {
+  size_t i;
+  char key[32];
+  int format = d->format < 0 || d->format > 2 ? 0 : d->format;
+  if (text_input(page, "Name", "name", d->name, named) != 0 ||
+      text_input(page, "Type", "type", d->type, 0) != 0 ||
+      page_str(page, "<h2>Columns</h2>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < VIEWS_PATHS; i++) {
+    snprintf(key, sizeof key, "col%zu_field", i);
+    if (page_str(page, "<p><label>Path <input type=\"text\"") != 0 ||
+        attr(page, "name", key) != 0 ||
+        attr(page, "value", i < d->ncol ? d->col[i].path : "") != 0 ||
+        page_str(page, "></label> ") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "col%zu_label", i);
+    if (page_str(page, "<label>Heading <input type=\"text\"") != 0 ||
+        attr(page, "name", key) != 0 ||
+        attr(page, "value", i < d->ncol ? d->col[i].label : "") != 0 ||
+        page_str(page, "></label></p>") != 0) {
+      return -1;
+    }
+  }
+  /* The parser drops the line break that follows a text area's tag. */
+  if (page_str(page, "<h2>Which entries</h2>") != 0 ||
+      checkbox(page, "published", d->published, "Published entries only") != 0 ||
+      page_str(page, "<p><label>Condition <textarea name=\"condition\" rows=\"4\" cols=\"60\">\n") != 0 ||
+      page_esc(page, d->condition, strlen(d->condition)) != 0 ||
+      page_str(page, "</textarea></label> Written as the condition language does: "
+                     "<code>(and (= field.kind \"news\") (= field.author $who))</code>. "
+                     "An argument is <code>$name</code> and is declared below.</p>") != 0 ||
+      text_input(page, "Sort by", "sort", d->sort, 0) != 0 ||
+      checkbox(page, "desc", d->desc, "Descending") != 0 ||
+      text_input(page, "Then by", "sort2", d->sort2, 0) != 0 ||
+      checkbox(page, "desc2", d->desc2, "Descending") != 0 ||
+      page_str(page, "<h2>Arguments</h2>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < VIEWS_ARGS; i++) {
+    int src = i < d->narg ? d->arg[i].source : GDEFCORE_VIEW_SOURCE_URL;
+    snprintf(key, sizeof key, "arg%zu_name", i);
+    if (page_str(page, "<p><label>Name <input type=\"text\"") != 0 ||
+        attr(page, "name", key) != 0 ||
+        attr(page, "value", i < d->narg ? d->arg[i].name : "") != 0 ||
+        page_str(page, "></label> <label>Source ") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "arg%zu_source", i);
+    if (select_of(page, key, kSourceName, 1, 4, kSourceName[src < 1 || src > 4 ? 1 : src]) != 0 ||
+        page_str(page, "</label> ") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "arg%zu_fixed", i);
+    if (page_str(page, "<label>Value or default <input type=\"text\"") != 0 ||
+        attr(page, "name", key) != 0 ||
+        attr(page, "value", i < d->narg ? d->arg[i].value : "") != 0 ||
+        page_str(page, "></label></p>") != 0) {
+      return -1;
+    }
+  }
+  return page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||
+         select_of(page, "format", kFormatName, 0, 2, kFormatName[format]) != 0 ||
+         page_str(page, "</label></p>") != 0 ||
+         text_input(page, "Template (empty for view-table)", "template", d->tmpl, 0) != 0 ||
+         text_input(page, "Rows in a page", "limit", d->limit, 0) != 0;
+}
+
+/* The form of a view: new when @p entity is empty, else @p def is what is
+ * stored. @p reason is a refusal, drawn above the buttons; with @p with_preview
+ * the posted preview values are in @p body. */
 static int form_page(struct Ctx * c, const struct Draft * d, const char * entity,
-    const char * reason, const char * notice, int with_preview, const char * body,
-    size_t body_len, struct GDEFWEB_Admin_Reply * out) {
+    const GDEFCORE_ViewDef * def, const char * reason, const char * notice,
+    int with_preview, const char * body, size_t body_len,
+    struct GDEFWEB_Admin_Reply * out) {
   struct Page page;
+  struct Draft kept;
   char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
   const char * target = entity[0] != '\0' ? entity : principal;
+  int editable = 1;
   size_t i;
   memset(&page, 0, sizeof page);
   page.alloc = c->alloc;
   if (!principal_id(c, principal)) {
     return unknown_admin("GET", out);
+  }
+  if (def != NULL) {
+    editable = expressible(c, def);
+    if (editable < 0) {
+      return -1;
+    }
+    if (!editable) {
+      draft_from_def(&kept, def);
+      d = &kept;
+    }
   }
   if (page_begin(&page, entity[0] != '\0' ? "Edit a view" : "New view") != 0 ||
       page_str(&page, "<h1>") != 0 ||
@@ -666,96 +866,30 @@ static int form_page(struct Ctx * c, const struct Draft * d, const char * entity
                             page_str(&page, "</p>") != 0)) {
     goto fail;
   }
-  if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
-      page_esc(&page, entity[0] != '\0' ? d->name : "new",
-          entity[0] != '\0' ? strlen(d->name) : 3) != 0 ||
-      page_str(&page, "\">") != 0 || hidden_token(c, &page, "view-save", target) != 0 ||
-      text_input(&page, "Name", "name", d->name, entity[0] != '\0') != 0 ||
-      text_input(&page, "Type", "type", d->type, 0) != 0 ||
-      page_str(&page, "<p><label>Condition <textarea name=\"condition\" rows=\"4\" cols=\"60\">") != 0 ||
-      page_esc(&page, d->condition, strlen(d->condition)) != 0 ||
-      page_str(&page, "</textarea></label> Written as the condition language does: "
-                      "<code>(and (= field.kind \"news\") (= field.author $who))</code>. "
-                      "An argument is <code>$name</code> and is declared below.</p>") != 0 ||
-      text_input(&page, "Sort by", "sort", d->sort, 0) != 0 ||
-      page_str(&page, "<p><label><input type=\"checkbox\" name=\"desc\" value=\"1\"") != 0 ||
-      (d->desc && page_str(&page, " checked") != 0) ||
-      page_str(&page, "> Descending</label></p>") != 0 ||
-      text_input(&page, "Then by", "sort2", d->sort2, 0) != 0 ||
-      page_str(&page, "<p><label><input type=\"checkbox\" name=\"desc2\" value=\"1\"") != 0 ||
-      (d->desc2 && page_str(&page, " checked") != 0) ||
-      page_str(&page, "> Descending</label></p><h2>Columns</h2>") != 0) {
-    goto fail;
-  }
-  for (i = 0; i < VIEWS_COLS; i++) {
-    char key[32];
-    const char * f = i < d->ncol ? d->col[i].field : "";
-    const char * fm = i < d->ncol ? d->col[i].formatter : "";
-    const char * l = i < d->ncol ? d->col[i].label : "";
-    snprintf(key, sizeof key, "col%zu_field", i);
-    if (page_str(&page, "<p><label>Field <input type=\"text\"") != 0 ||
-        attr(&page, "name", key) != 0 || attr(&page, "value", f) != 0 ||
-        page_str(&page, "></label> ") != 0) {
+  if (editable) {
+    if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
+        page_esc(&page, entity[0] != '\0' ? d->name : "new",
+            entity[0] != '\0' ? strlen(d->name) : 3) != 0 ||
+        page_str(&page, "\">") != 0 || hidden_token(c, &page, "view-save", target) != 0 ||
+        form_inputs(&page, d, entity[0] != '\0') != 0) {
       goto fail;
     }
-    snprintf(key, sizeof key, "col%zu_fmt", i);
-    if (page_str(&page, "<label>Formatter <input type=\"text\"") != 0 ||
-        attr(&page, "name", key) != 0 || attr(&page, "value", fm) != 0 ||
-        page_str(&page, "></label> ") != 0) {
+    if (reason != NULL &&
+        (page_str(&page, "<p class=\"notice\" role=\"alert\">Not saved: ") != 0 ||
+            page_esc(&page, reason, strlen(reason)) != 0 || page_str(&page, "</p>") != 0)) {
       goto fail;
     }
-    snprintf(key, sizeof key, "col%zu_label", i);
-    if (page_str(&page, "<label>Heading <input type=\"text\"") != 0 ||
-        attr(&page, "name", key) != 0 || attr(&page, "value", l) != 0 ||
-        page_str(&page, "></label></p>") != 0) {
+    if (page_str(&page, "<p><button type=\"submit\" name=\"do\" value=\"save\">Save</button></p></form>") != 0) {
       goto fail;
     }
-  }
-  if (page_str(&page, "<h2>Arguments</h2>") != 0) {
-    goto fail;
-  }
-  for (i = 0; i < VIEWS_ARGS; i++) {
-    char key[32];
-    const char * nm = i < d->narg ? d->arg[i].name : "";
-    const char * fx = i < d->narg ? d->arg[i].fixed : "";
-    int src = i < d->narg ? d->arg[i].source : GDEFCORE_VIEW_SOURCE_URL;
-    snprintf(key, sizeof key, "arg%zu_name", i);
-    if (page_str(&page, "<p><label>Name <input type=\"text\"") != 0 ||
-        attr(&page, "name", key) != 0 || attr(&page, "value", nm) != 0 ||
-        page_str(&page, "></label> <label>Source ") != 0) {
+  } else {
+    if (read_only_note(c, &page, def) != 0 || page_str(&page, "<fieldset disabled>") != 0 ||
+        form_inputs(&page, d, 1) != 0 || page_str(&page, "</fieldset>") != 0) {
       goto fail;
     }
-    snprintf(key, sizeof key, "arg%zu_source", i);
-    if (select_of(&page, key, kSourceName, 1, 4, kSourceName[src < 1 || src > 4 ? 1 : src]) != 0 ||
-        page_str(&page, "</label> ") != 0) {
-      goto fail;
-    }
-    snprintf(key, sizeof key, "arg%zu_fixed", i);
-    if (page_str(&page, "<label>Value or default <input type=\"text\"") != 0 ||
-        attr(&page, "name", key) != 0 || attr(&page, "value", fx) != 0 ||
-        page_str(&page, "></label></p>") != 0) {
-      goto fail;
-    }
-  }
-  if (page_str(&page, "<p><label>Format ") != 0 ||
-      select_of(&page, "format", kFormatName, 1, 4, kFormatName[d->format < 1 || d->format > 4 ? 1 : d->format]) != 0 ||
-      page_str(&page, "</label> ") != 0 ||
-      page_str(&page, "<label>Rows in a page <input type=\"text\" size=\"4\"") != 0 ||
-      attr(&page, "name", "limit") != 0 ||
-      attr(&page, "value", d->limit[0] != '\0' ? d->limit : "25") != 0 ||
-      page_str(&page, "></label></p>") != 0) {
-    goto fail;
-  }
-  if (reason != NULL &&
-      (page_str(&page, "<p class=\"notice\" role=\"alert\">Not saved: ") != 0 ||
-          page_esc(&page, reason, strlen(reason)) != 0 || page_str(&page, "</p>") != 0)) {
-    goto fail;
-  }
-  if (page_str(&page, "<p><button type=\"submit\" name=\"do\" value=\"save\">Save</button></p></form>") != 0) {
-    goto fail;
   }
   if (entity[0] != '\0') {
-    char loc[96];
+    char loc[VIEWS_NAME_MAX + 8];
     snprintf(loc, sizeof loc, "/v/%s", d->name);
     if (page_str(&page, "<p><a href=\"") != 0 || page_esc(&page, loc, strlen(loc)) != 0 ||
         page_str(&page, "\">The public page of this view</a></p>") != 0) {
@@ -764,23 +898,22 @@ static int form_page(struct Ctx * c, const struct Draft * d, const char * entity
     /* A preview: the saved view, with example values for what it asks. */
     if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
         page_esc(&page, d->name, strlen(d->name)) != 0 || page_str(&page, "\">") != 0 ||
-        hidden_token(c, &page, "view-preview", target) != 0 ||
-        attr(&page, "data-view", d->name) != 0) {
+        hidden_token(c, &page, "view-preview", target) != 0) {
       goto fail;
     }
-    for (i = 0; i < d->narg; i++) {
-      char key[VIEWS_SHORT + 4];
-      char sample[VIEWS_SHORT];
+    for (i = 0; def != NULL && i < def->arg_count; i++) {
+      const GDEFCORE_ViewDef_Arg * a = &def->args[i];
+      char key[VIEWS_NAME_MAX + 4];
+      char sample[VIEWS_VALUE_MAX + 1];
       int ignore = 0;
-      if (d->arg[i].source != GDEFCORE_VIEW_SOURCE_URL &&
-          d->arg[i].source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
+      if (a->source != GDEFCORE_VIEW_SOURCE_URL && a->source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
         continue;
       }
-      snprintf(key, sizeof key, "p_%s", d->arg[i].name);
+      snprintf(key, sizeof key, "p_%.*s", (int)a->name_len, a->name);
       body_text(with_preview ? body : "", with_preview ? body_len : 0, key, sample,
           sizeof sample, &ignore);
       if (page_str(&page, "<p><label>Example for ") != 0 ||
-          page_esc(&page, d->arg[i].name, strlen(d->arg[i].name)) != 0 ||
+          page_esc(&page, a->name, a->name_len) != 0 ||
           page_str(&page, " <input type=\"text\"") != 0 || attr(&page, "name", key) != 0 ||
           attr(&page, "value", sample) != 0 || page_str(&page, "></label></p>") != 0) {
         goto fail;
@@ -789,7 +922,7 @@ static int form_page(struct Ctx * c, const struct Draft * d, const char * entity
     if (page_str(&page, "<p><button type=\"submit\" name=\"do\" value=\"preview\">Preview</button></p></form>") != 0) {
       goto fail;
     }
-    if (with_preview && preview_section(c, &page, d, body, body_len) != 0) {
+    if (with_preview && def != NULL && preview_section(c, &page, def, body, body_len) != 0) {
       goto fail;
     }
     if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
@@ -821,7 +954,7 @@ static int list_page(struct Ctx * c, struct GDEFWEB_Admin_Reply * out) {
       page_str(&page, "<p><a href=\"" VIEWS_BASE "/new\">New view</a></p>") != 0) {
     goto fail;
   }
-  if (gdefcore_view_names(c->catalog, &names, &count) != GDEFCORE_OK) {
+  if (gdefcore_viewdef_names(c->catalog, &names, &count) != GDEFCORE_OK) {
     goto fail;
   }
   if (count == 0 && page_str(&page, "<p>There is no view yet.</p>") != 0) {
@@ -840,10 +973,10 @@ static int list_page(struct Ctx * c, struct GDEFWEB_Admin_Reply * out) {
   if (count > 0 && page_str(&page, "</ul>") != 0) {
     goto fail;
   }
-  gdefcore_view_names_free(c->catalog, names, count);
+  gdefcore_viewdef_names_free(c->catalog, names, count);
   return take_page(&page, out);
 fail:
-  gdefcore_view_names_free(c->catalog, names, count);
+  gdefcore_viewdef_names_free(c->catalog, names, count);
   page_free(&page);
   return -1;
 }
@@ -877,14 +1010,18 @@ static int save_post(struct Ctx * c, const char * entity, const char * route_nam
     const char * body, size_t body_len, struct GDEFWEB_Admin_Reply * out) {
   struct Draft d;
   struct Built b;
+  GDEFCORE_ViewDef * stored = NULL;
   char target[GDEFCORE_PUBLIC_ID_LEN + 1];
   char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
   char own[GDEFCORE_PUBLIC_ID_LEN + 1];
-  char why[256];
+  char why[512];
+  const char * reason = NULL;
+  const char * notice = NULL;
   uint64_t base = 0;
   GDEFCORE_Changeset * cs = NULL;
   const char * who;
   size_t who_n = 0;
+  int editable = 1;
   int rc;
   GDEFCORE_Result r;
   why[0] = '\0';
@@ -895,51 +1032,66 @@ static int save_post(struct Ctx * c, const char * entity, const char * route_nam
   if (entity[0] != '\0') {
     /* An edit keeps the name the view has; the form shows it and cannot change it. */
     int ignore = 0;
-    (void)copy_in(d.name, sizeof d.name, route_name, strlen(route_name), &ignore);
-  }
-  if (!token_for(c, body, body_len, "view-save", target, &base) ||
-      (entity[0] != '\0' ? strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0
-                         : strncmp(target, principal, GDEFCORE_PUBLIC_ID_LEN) != 0)) {
-    return form_page(c, &d, entity, NULL, "Not saved: the form was out of date. Nothing was changed.",
-        0, NULL, 0, out);
-  }
-  if (entity[0] != '\0' && !base_matches(c->catalog, entity, base)) {
-    return form_page(c, &d, entity, NULL,
-        "Not saved: this was changed while you were editing. Nothing was changed.", 0, NULL, 0,
-        out);
-  }
-  if (entity[0] == '\0' && view_entity(c, d.name, own)) {
-    return form_page(c, &d, entity, "a view of that name exists already; open it to change it",
-        NULL, 0, NULL, 0, out);
-  }
-  if (d.too_long) {
-    return form_page(c, &d, entity, "a value is longer than this form takes", NULL, 0, NULL, 0, out);
-  }
-  build_def(&d, &b);
-  who = gdefcore_request_principal(c->request, &who_n);
-  if (gdefcore_changeset_prepare(c->catalog, who, who_n, &cs) != GDEFCORE_OK) {
-    return -1;
-  }
-  gdefcore_changeset_set_request(cs, c->request);
-  r = gdefcore_view_stage(cs, &b.def);
-  if (r == GDEFCORE_OK) {
-    rc = apply_changeset(c, cs, why, sizeof why);
-    r = rc == 0 ? GDEFCORE_OK : (rc < 0 ? GDEFCORE_ERR_OOM : GDEFCORE_ERR_INVALID);
-  } else if (r == GDEFCORE_ERR_INVALID) {
-    size_t n = 0;
-    const char * text = gdefcore_changeset_refusal(cs, &n);
-    if (text != NULL && n > 0) {
-      snprintf(why, sizeof why, "%.*s", (int)n, text);
+    fit(d.name, sizeof d.name, route_name, strlen(route_name), 1, &ignore);
+    if (gdefcore_viewdef_get(c->catalog, route_name, strlen(route_name), &stored) !=
+        GDEFCORE_OK) {
+      return unknown_admin("POST", out);
+    }
+    editable = expressible(c, stored);
+    if (editable < 0) {
+      gdefcore_viewdef_def_free(stored);
+      return -1;
     }
   }
-  gdefcore_changeset_destroy(cs);
-  if (r == GDEFCORE_ERR_OOM) {
-    return -1;
+  if (!editable) {
+    notice = "Not saved: this view is read-only here. Nothing was changed.";
+  } else if (!token_for(c, body, body_len, "view-save", target, &base) ||
+             (entity[0] != '\0' ? strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0
+                                : strncmp(target, principal, GDEFCORE_PUBLIC_ID_LEN) != 0)) {
+    notice = "Not saved: the form was out of date. Nothing was changed.";
+  } else if (entity[0] != '\0' && !base_matches(c->catalog, entity, base)) {
+    notice = "Not saved: this was changed while you were editing. Nothing was changed.";
+  } else if (entity[0] == '\0' && view_entity(c, d.name, own)) {
+    reason = "a view of that name exists already; open it to change it";
+  } else if (d.unfit) {
+    reason = "a value is longer than this form takes, or holds a line break";
+  } else if (d.format < 0) {
+    reason = "the output is page, csv or json";
   }
-  if (r != GDEFCORE_OK) {
-    return form_page(c, &d, entity, why[0] != '\0' ? why : "the view could not be saved", NULL, 0,
-        NULL, 0, out);
+  if (reason == NULL && notice == NULL) {
+    build_def(&d, &b);
+    who = gdefcore_request_principal(c->request, &who_n);
+    if (gdefcore_changeset_prepare(c->catalog, who, who_n, &cs) != GDEFCORE_OK) {
+      gdefcore_viewdef_def_free(stored);
+      return -1;
+    }
+    gdefcore_changeset_set_request(cs, c->request);
+    r = gdefcore_viewdef_stage(cs, &b.def);
+    if (r == GDEFCORE_OK) {
+      rc = apply_changeset(c, cs, why, sizeof why);
+      r = rc == 0 ? GDEFCORE_OK : (rc < 0 ? GDEFCORE_ERR_OOM : GDEFCORE_ERR_INVALID);
+    } else {
+      size_t n = 0;
+      const char * text = gdefcore_changeset_refusal(cs, &n);
+      if (text != NULL && n > 0) {
+        snprintf(why, sizeof why, "%.*s", (int)n, text);
+      }
+    }
+    gdefcore_changeset_destroy(cs);
+    if (r == GDEFCORE_ERR_OOM) {
+      gdefcore_viewdef_def_free(stored);
+      return -1;
+    }
+    if (r != GDEFCORE_OK) {
+      reason = why[0] != '\0' ? why : "the view could not be saved";
+    }
   }
+  if (reason != NULL || notice != NULL) {
+    rc = form_page(c, &d, entity, stored, reason, notice, 0, NULL, 0, out);
+    gdefcore_viewdef_def_free(stored);
+    return rc;
+  }
+  gdefcore_viewdef_def_free(stored);
   say(c->catalog, c->request, GDEFCORE_MESSAGE_STATUS, "Saved.");
   {
     char loc[VIEWS_NAME_MAX + sizeof VIEWS_BASE + 4];
@@ -948,35 +1100,30 @@ static int save_post(struct Ctx * c, const char * entity, const char * route_nam
   }
 }
 
-static int delete_post(struct Ctx * c, const char * entity, const char * name, const char * body,
-    size_t body_len, struct GDEFWEB_Admin_Reply * out) {
+static int delete_post(struct Ctx * c, const char * entity, const char * name,
+    const GDEFCORE_ViewDef * def, const char * body, size_t body_len,
+    struct GDEFWEB_Admin_Reply * out) {
   struct Draft d;
-  GDEFCORE_View_Def def;
-  void * owner = NULL;
   char target[GDEFCORE_PUBLIC_ID_LEN + 1];
-  char typed[VIEWS_SHORT];
+  char typed[VIEWS_NAME_MAX + 1];
   char why[256];
   uint64_t base = 0;
   GDEFCORE_Changeset * cs = NULL;
   const char * who;
   size_t who_n = 0;
-  int ignore = 0;
+  int unfit = 0;
   int rc;
   why[0] = '\0';
-  if (gdefcore_view_get(c->catalog, name, strlen(name), &def, &owner) != GDEFCORE_OK) {
-    return unknown_admin("POST", out);
-  }
-  draft_from_def(&d, &def);
-  gdefcore_view_def_free(c->catalog, owner);
+  draft_from_def(&d, def);
   if (!token_for(c, body, body_len, "view-delete", target, &base) ||
       strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
       !base_matches(c->catalog, entity, base)) {
-    return form_page(c, &d, entity, NULL,
+    return form_page(c, &d, entity, def, NULL,
         "Not deleted: the form was out of date. Nothing was changed.", 0, NULL, 0, out);
   }
-  body_text(body, body_len, "confirm", typed, sizeof typed, &ignore);
-  if (strcmp(typed, name) != 0) {
-    return form_page(c, &d, entity, NULL,
+  body_text(body, body_len, "confirm", typed, sizeof typed, &unfit);
+  if (unfit || strcmp(typed, name) != 0) {
+    return form_page(c, &d, entity, def, NULL,
         "Not deleted: the name typed does not match. Nothing was changed.", 0, NULL, 0, out);
   }
   who = gdefcore_request_principal(c->request, &who_n);
@@ -984,7 +1131,7 @@ static int delete_post(struct Ctx * c, const char * entity, const char * name, c
     return -1;
   }
   gdefcore_changeset_set_request(cs, c->request);
-  rc = gdefcore_entity_clear(cs, entity, GDEFCORE_PUBLIC_ID_LEN) == GDEFCORE_OK
+  rc = gdefcore_viewdef_delete(cs, name, strlen(name)) == GDEFCORE_OK
            ? apply_changeset(c, cs, why, sizeof why)
            : 1;
   gdefcore_changeset_destroy(cs);
@@ -996,23 +1143,18 @@ static int delete_post(struct Ctx * c, const char * entity, const char * name, c
   return redirect_to(out, VIEWS_BASE);
 }
 
-static int preview_post(struct Ctx * c, const char * entity, const char * name, const char * body,
-    size_t body_len, struct GDEFWEB_Admin_Reply * out) {
+static int preview_post(struct Ctx * c, const char * entity, const GDEFCORE_ViewDef * def,
+    const char * body, size_t body_len, struct GDEFWEB_Admin_Reply * out) {
   struct Draft d;
-  GDEFCORE_View_Def def;
-  void * owner = NULL;
   char target[GDEFCORE_PUBLIC_ID_LEN + 1];
   uint64_t base = 0;
-  if (gdefcore_view_get(c->catalog, name, strlen(name), &def, &owner) != GDEFCORE_OK) {
-    return unknown_admin("POST", out);
-  }
-  draft_from_def(&d, &def);
-  gdefcore_view_def_free(c->catalog, owner);
+  draft_from_def(&d, def);
   if (!token_for(c, body, body_len, "view-preview", target, &base) ||
       strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0) {
-    return form_page(c, &d, entity, NULL, "Not shown: the form was out of date.", 0, NULL, 0, out);
+    return form_page(c, &d, entity, def, NULL, "Not shown: the form was out of date.", 0, NULL, 0,
+        out);
   }
-  return form_page(c, &d, entity, NULL, NULL, 1, body, body_len, out);
+  return form_page(c, &d, entity, def, NULL, NULL, 1, body, body_len, out);
 }
 
 /* ---- dispatch ----------------------------------------------------------------- */
@@ -1055,11 +1197,9 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
   memcpy(name, seg, strlen(seg) + 1);
   if (strcmp(name, "new") == 0) {
     struct Draft d;
-    memset(&d, 0, sizeof d);
-    d.format = GDEFCORE_VIEW_FORMAT_TABLE;
-    snprintf(d.limit, sizeof d.limit, "%d", VIEWS_LIMIT_DEFAULT);
+    draft_new(&d);
     if (is_get) {
-      return form_page(&c, &d, "", NULL, NULL, 0, NULL, 0, out);
+      return form_page(&c, &d, "", NULL, NULL, NULL, 0, NULL, 0, out);
     }
     if (strcmp(method, "POST") != 0) {
       return unknown_admin(method, out);
@@ -1069,32 +1209,36 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
   if (!view_entity(&c, name, entity)) {
     return unknown_admin(method, out);
   }
-  if (is_get) {
-    struct Draft d;
-    GDEFCORE_View_Def def;
-    void * owner = NULL;
-    if (gdefcore_view_get(catalog, name, strlen(name), &def, &owner) != GDEFCORE_OK) {
-      return unknown_admin(method, out);
-    }
-    draft_from_def(&d, &def);
-    gdefcore_view_def_free(catalog, owner);
-    return form_page(&c, &d, entity, NULL, NULL, 0, NULL, 0, out);
-  }
   {
+    GDEFCORE_ViewDef * def = NULL;
+    struct Draft d;
     char action[16];
     int ignore = 0;
-    body_text(body, body_len, "do", action, sizeof action, &ignore);
+    int rc;
+    action[0] = '\0';
+    if (!is_get) {
+      body_text(body, body_len, "do", action, sizeof action, &ignore);
+    }
     if (strcmp(action, "save") == 0) {
       return save_post(&c, entity, name, body, body_len, out);
     }
-    if (strcmp(action, "delete") == 0) {
-      return delete_post(&c, entity, name, body, body_len, out);
+    if (!is_get && strcmp(action, "delete") != 0 && strcmp(action, "preview") != 0) {
+      return unknown_admin(method, out);
     }
-    if (strcmp(action, "preview") == 0) {
-      return preview_post(&c, entity, name, body, body_len, out);
+    if (gdefcore_viewdef_get(catalog, name, strlen(name), &def) != GDEFCORE_OK) {
+      return unknown_admin(method, out);
     }
+    if (is_get) {
+      draft_from_def(&d, def);
+      rc = form_page(&c, &d, entity, def, NULL, NULL, 0, NULL, 0, out);
+    } else if (strcmp(action, "delete") == 0) {
+      rc = delete_post(&c, entity, name, def, body, body_len, out);
+    } else {
+      rc = preview_post(&c, entity, def, body, body_len, out);
+    }
+    gdefcore_viewdef_def_free(def);
+    return rc;
   }
-  return unknown_admin(method, out);
 }
 
 /* ---- the public page --------------------------------------------------------- */
@@ -1103,25 +1247,101 @@ int gdefweb_views_public_path(const char * path) {
   return path != NULL && strncmp(path, "/v/", 3) == 0 && path[3] != '\0';
 }
 
-/* The value of @p name in a query string, percent-decoded, or "" when absent. */
-static void query_value(const char * query, const char * name, char * out, size_t cap) {
-  size_t nl = strlen(name);
+/* What a request's query asks of a view. */
+struct Query {
+  GDEFCORE_ViewRun_Value values[VIEWS_QUERY_MAX];
+  char names[VIEWS_QUERY_MAX][VIEWS_NAME_MAX + 1];
+  char texts[VIEWS_QUERY_MAX][VIEWS_VALUE_MAX + 1];
+  size_t count;
+  char sort[VIEWS_VALUE_MAX + 1];
+  size_t sort_len;
+  uint64_t page;
+};
+
+/* A page number: 1 to nine digits. */
+static int page_number(const char * s, size_t n, uint64_t * out) {
+  uint64_t v = 0;
+  size_t i;
+  if (n == 0 || n > 9) {
+    return -1;
+  }
+  for (i = 0; i < n; i++) {
+    if (s[i] < '0' || s[i] > '9') {
+      return -1;
+    }
+    v = v * 10 + (uint64_t)(s[i] - '0');
+  }
+  *out = v;
+  return 0;
+}
+
+/* One value of an argument, the last one given for its name. */
+static int query_add(struct Query * q, const char * name, size_t name_len,
+    const char * value, size_t value_len) {
+  size_t i;
+  for (i = 0; i < q->count; i++) {
+    if (q->values[i].name_len == name_len && memcmp(q->names[i], name, name_len) == 0) {
+      break;
+    }
+  }
+  if (i == VIEWS_QUERY_MAX) {
+    return -1;
+  }
+  memcpy(q->names[i], name, name_len);
+  memcpy(q->texts[i], value, value_len);
+  q->values[i].size = sizeof q->values[i];
+  q->values[i].name = q->names[i];
+  q->values[i].name_len = name_len;
+  q->values[i].value = q->texts[i];
+  q->values[i].value_len = value_len;
+  q->count += i == q->count;
+  return 0;
+}
+
+/*
+ * Read a raw query string: `sort`, `page`, and every other pair as a value for
+ * an argument, which the run ignores where the view has none of that name. An
+ * empty value is one not given. -1 for what does not decode, is longer than a
+ * view takes, or is more than one run takes: nothing is dropped, since a
+ * dropped filter would widen the result.
+ */
+static int read_query(const char * query, struct Query * q) {
   const char * p = query;
-  out[0] = '\0';
-  while (p != NULL && *p != '\0') {
+  while (*p != '\0') {
     const char * amp = strchr(p, '&');
     size_t seg = amp == NULL ? strlen(p) : (size_t)(amp - p);
-    if (seg > nl && memcmp(p, name, nl) == 0 && p[nl] == '=') {
-      size_t n = 0;
-      if (pct_decode(p + nl + 1, seg - nl - 1, out, cap, &n) != 0) {
-        out[0] = '\0';
-        return;
-      }
-      out[n < cap ? n : cap - 1] = '\0';
-      return;
+    const char * eq = (const char *)memchr(p, '=', seg);
+    char name[VIEWS_VALUE_MAX + 1];
+    char value[VIEWS_VALUE_MAX + 1];
+    size_t name_len = 0;
+    size_t value_len = 0;
+    if (pct_decode(p, eq == NULL ? seg : (size_t)(eq - p), name, sizeof name, &name_len) != 0 ||
+        (eq != NULL && pct_decode(eq + 1, seg - (size_t)(eq + 1 - p), value, sizeof value,
+                           &value_len) != 0)) {
+      return -1;
     }
-    p = amp == NULL ? NULL : amp + 1;
+    if (memchr(name, '\0', name_len) != NULL || memchr(value, '\0', value_len) != NULL) {
+      return -1;
+    }
+    p += seg + (amp != NULL);
+    /* A name longer than an argument's, and the language a link carries, are
+     * no argument. */
+    if (value_len == 0 || name_len == 0 || name_len > VIEWS_NAME_MAX ||
+        (name_len == 8 && memcmp(name, "language", 8) == 0)) {
+      continue;
+    }
+    if (name_len == 4 && memcmp(name, "page", 4) == 0) {
+      if (page_number(value, value_len, &q->page) != 0) {
+        return -1;
+      }
+    } else if (name_len == 4 && memcmp(name, "sort", 4) == 0) {
+      memcpy(q->sort, value, value_len);
+      q->sort_len = value_len;
+    } else if (query_add(q, name, name_len, value, value_len) != 0) {
+      return -1;
+    }
   }
+  return 0;
 }
 
 /* <head>, in the language the request is shown in. */
@@ -1133,389 +1353,124 @@ static int html_head(struct Page * page, const char * lang,
          page_esc(page, title, strlen(title)) != 0 || page_str(page, "</title></head><body>") != 0;
 }
 
-/* Append @p n bytes of @p s percent-encoded, all but the unreserved ones. */
-static int url_encoded(struct Page * page, const char * s, size_t n) {
-  static const char hex[] = "0123456789ABCDEF";
-  size_t i;
-  for (i = 0; i < n; i++) {
-    unsigned char c = (unsigned char)s[i];
-    char out[4] = {(char)c, '\0', '\0', '\0'};
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
-            c == '~')) {
-      out[0] = '%';
-      out[1] = hex[c >> 4];
-      out[2] = hex[c & 15];
-    }
-    if (page_str(page, out) != 0) {
-      return -1;
-    }
-  }
+/* A view that is not there for this reader: one answer for every reason. */
+static int view_not_found(struct GDEFWEB_Admin_Reply * out) {
+  out->status = 404;
+  out->reason = "Not Found";
+  out->type = "text/plain; charset=utf-8";
   return 0;
 }
 
-/* @p ref written as a link of the request, to be freed with
- * gdefcore_text_free(). NULL when there is no memory for it. */
-static char * localized(GDEFCORE_Catalog * catalog, GDEFCORE_Request * request,
-    const char * ref) {
-  char * out = NULL;
-  size_t n = 0;
-  if (gdefcore_language_link(catalog, request, NULL, ref, strlen(ref), NULL, 0,
-          &out, &n) != GDEFCORE_OK) {
-    return NULL;
-  }
-  return out;
-}
-
-/*
- * The values form's opening tag. Submitting a GET form replaces the query, so
- * when the request's links carry the language in it, each pair is a hidden
- * input.
- */
-static int hex_value(char c) {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
-  }
-  if (c >= 'a' && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-}
-
-/* Take the percent escapes of a query's name or value, in place: the browser
- * escapes what a form holds when it sends it. */
-static void unescaped(char * s) {
-  size_t at = 0;
-  size_t i;
-  for (i = 0; s[i] != '\0'; i++) {
-    int hi = s[i] == '%' ? hex_value(s[i + 1]) : -1;
-    int lo = hi < 0 ? -1 : hex_value(s[i + 2]);
-    if (lo >= 0) {
-      s[at++] = (char)(hi * 16 + lo);
-      i += 2;
-    } else {
-      s[at++] = s[i] == '+' ? ' ' : s[i];
-    }
-  }
-  s[at] = '\0';
-}
-
-static int form_open(struct Page * page, GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const char * path) {
-  char * to = localized(catalog, request, path);
-  char * query;
-  int rc = -1;
-  if (to == NULL) {
+/* A copy of @p n bytes, and @p more after them, as the reply's body. */
+static int reply_text(const GDEFWEB_Allocator * alloc, struct GDEFWEB_Admin_Reply * out,
+    const char * text, size_t n, const char * more) {
+  size_t m = strlen(more);
+  char * copy = (char *)gcu_allocator_malloc(alloc, n + m + 1);
+  if (copy == NULL) {
     return -1;
   }
-  query = strchr(to, '?');
-  if (query != NULL) {
-    *query++ = '\0';
+  if (n > 0) {
+    memcpy(copy, text, n);
   }
-  if (page_str(page, "<form method=\"get\"") != 0 ||
-      attr(page, "action", to) != 0 || page_str(page, ">") != 0) {
-    goto done;
-  }
-  while (query != NULL && *query != '\0') {
-    char * next = strchr(query, '&');
-    char * value;
-    if (next != NULL) {
-      *next++ = '\0';
-    }
-    value = strchr(query, '=');
-    if (value != NULL) {
-      *value++ = '\0';
-      unescaped(query);
-      unescaped(value);
-      if (page_str(page, "<input type=\"hidden\"") != 0 ||
-          attr(page, "name", query) != 0 || attr(page, "value", value) != 0 ||
-          page_str(page, ">") != 0) {
-        goto done;
-      }
-    }
-    query = next;
-  }
-  rc = 0;
-done:
-  gdefcore_text_free(catalog, to);
-  return rc;
+  memcpy(copy + n, more, m + 1);
+  out->body = copy;
+  out->len = n + m;
+  return 0;
 }
 
-/* One pager link: the view with what the visitor chose, at page @p number. */
-static int pager_link(struct Page * page, GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const char * path,
-    const GDEFCORE_View_Param * params, size_t n_params, unsigned long number,
-    const char * label) {
-  struct Page ref;
-  char tail[32];
-  char * to = NULL;
-  size_t i;
-  int rc = -1;
-  memset(&ref, 0, sizeof ref);
-  ref.alloc = page->alloc;
-  if (page_str(&ref, path) != 0) {
-    goto done;
-  }
-  for (i = 0; i < n_params; i++) {
-    if (page_str(&ref, i == 0 ? "?" : "&") != 0 ||
-        url_encoded(&ref, params[i].name, params[i].name_len) != 0 ||
-        page_str(&ref, "=") != 0 ||
-        url_encoded(&ref, params[i].value, params[i].value_len) != 0) {
-      goto done;
-    }
-  }
-  snprintf(tail, sizeof tail, "%cpage=%lu", n_params == 0 ? '?' : '&', number);
-  if (page_str(&ref, tail) != 0) {
-    goto done;
-  }
-  to = localized(catalog, request, ref.p);
-  if (to == NULL || page_str(page, "<a href=\"") != 0 ||
-      page_esc(page, to, strlen(to)) != 0 || page_str(page, "\">") != 0 ||
-      page_str(page, label) != 0 || page_str(page, "</a>") != 0) {
-    goto done;
-  }
-  rc = 0;
-done:
-  gdefcore_text_free(catalog, to);
-  page_free(&ref);
-  return rc;
-}
-
-int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
-    GDEFCORE_Request * request, const char * path, const char * query,
+/* The site's page around what the view's template drew. */
+static int view_shell(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * name, const GDEFCORE_ViewRun_Result * run,
     struct GDEFWEB_Admin_Reply * out) {
-  const char * name = path + 3;
-  GDEFCORE_View_Def def;
-  void * owner = NULL;
-  GDEFCORE_View_Param params[GDEFCORE_VIEW_MAX_ARGS];
-  char values[GDEFCORE_VIEW_MAX_ARGS][VIEWS_SHORT];
-  char pagetext[16];
-  GDEFCORE_View_Result * result = NULL;
   struct Page page;
-  size_t n_params = 0;
-  size_t i;
-  size_t row;
-  size_t col;
-  unsigned long page_no = 1;
-  uint64_t limit;
-  uint64_t total;
-  GDEFCORE_Result rc;
-  int format;
-  memset(out, 0, sizeof *out);
+  char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
+  size_t lang_n = 0;
+  const char * set = gdefcore_request_language(request, &lang_n);
   memset(&page, 0, sizeof page);
   page.alloc = alloc;
-  if (query == NULL) {
-    query = "";
+  if (set != NULL && lang_n > 0 && lang_n < sizeof lang) {
+    memcpy(lang, set, lang_n);
+  } else if (gdefcore_language_default(catalog, lang, &lang_n) != GDEFCORE_OK) {
+    return -1;
   }
-  if (!name_segment_ok(name, strlen(name)) ||
-      gdefcore_view_get(catalog, name, strlen(name), &def, &owner) != GDEFCORE_OK) {
-    out->status = 404;
-    out->reason = "Not Found";
-    out->type = "text/plain; charset=utf-8";
-    return 0;
+  lang[lang_n] = '\0';
+  if (html_head(&page, lang, name) != 0 || page_str(&page, "<h1>") != 0 ||
+      page_esc(&page, name, strlen(name)) != 0 || page_str(&page, "</h1>") != 0 ||
+      page_add(&page, run->body, run->body_len) != 0 ||
+      page_str(&page, "</body></html>") != 0) {
+    page_free(&page);
+    return -1;
   }
-  limit = def.limit;
-  format = def.format;
-  for (i = 0; i < def.arg_count && n_params < GDEFCORE_VIEW_MAX_ARGS; i++) {
-    const GDEFCORE_View_Arg * a = &def.args[i];
-    char key[VIEWS_SHORT];
-    if (a->source != GDEFCORE_VIEW_SOURCE_URL && a->source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
-      continue;
-    }
-    if (a->name_len >= sizeof key) {
-      continue;
-    }
-    memcpy(key, a->name, a->name_len);
-    key[a->name_len] = '\0';
-    query_value(query, key, values[n_params], sizeof values[n_params]);
-    if (values[n_params][0] == '\0') {
-      continue;
-    }
-    memset(&params[n_params], 0, sizeof params[n_params]);
-    params[n_params].size = sizeof params[n_params];
-    params[n_params].name = a->name;
-    params[n_params].name_len = a->name_len;
-    params[n_params].value = values[n_params];
-    params[n_params].value_len = strlen(values[n_params]);
-    n_params += 1;
-  }
-  query_value(query, "page", pagetext, sizeof pagetext);
-  if (pagetext[0] != '\0') {
-    char * end = NULL;
-    unsigned long v = strtoul(pagetext, &end, 10);
-    if (*end == '\0' && v >= 1 && v <= 1000000UL) {
-      page_no = v;
-    }
-  }
-  rc = gdefcore_view_run(catalog, request, name, strlen(name), params, n_params,
-      (uint64_t)(page_no - 1) * limit, &result);
-  if (rc != GDEFCORE_OK) {
-    gdefcore_view_def_free(catalog, owner);
-    if (rc == GDEFCORE_ERR_OOM) {
-      return -1;
-    }
-    out->status = 404;
-    out->reason = "Not Found";
-    out->type = "text/plain; charset=utf-8";
-    return 0;
-  }
-  if (format == GDEFCORE_VIEW_FORMAT_CSV || format == GDEFCORE_VIEW_FORMAT_JSON) {
-    char * text = NULL;
-    size_t text_n = 0;
-    char * copy;
-    rc = gdefcore_view_result_text(catalog, result, &text, &text_n);
-    gdefcore_view_result_free(result);
-    gdefcore_view_def_free(catalog, owner);
-    if (rc != GDEFCORE_OK) {
-      return -1;
-    }
-    copy = (char *)gcu_allocator_malloc(alloc, text_n + 1);
-    if (copy == NULL) {
-      gdefcore_text_free(catalog, text);
-      return -1;
-    }
-    memcpy(copy, text, text_n);
-    copy[text_n] = '\0';
-    gdefcore_text_free(catalog, text);
-    out->status = 200;
-    out->reason = "OK";
-    out->type = format == GDEFCORE_VIEW_FORMAT_CSV ? "text/csv; charset=utf-8"
-                                                  : "application/json; charset=utf-8";
-    out->body = copy;
-    out->len = text_n;
-    return 0;
-  }
-  total = gdefcore_view_result_total(result);
-  {
-    char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
-    size_t lang_n = 0;
-    const char * set = gdefcore_request_language(request, &lang_n);
-    if (set != NULL && lang_n > 0 && lang_n < sizeof lang) {
-      memcpy(lang, set, lang_n);
-    } else if (gdefcore_language_default(catalog, lang, &lang_n) !=
-               GDEFCORE_OK) {
-      goto fail;
-    }
-    lang[lang_n] = '\0';
-    if (html_head(&page, lang, name) != 0) {
-      goto fail;
-    }
-  }
-  if (page_str(&page, "<h1>") != 0 ||
-      page_esc(&page, name, strlen(name)) != 0 || page_str(&page, "</h1>") != 0) {
-    goto fail;
-  }
-  /* The values a visitor may choose, as a form that is a plain GET. */
-  {
-    int opened = 0;
-    for (i = 0; i < def.arg_count; i++) {
-      const GDEFCORE_View_Arg * a = &def.args[i];
-      char key[VIEWS_SHORT];
-      char cur[VIEWS_SHORT];
-      if (a->source != GDEFCORE_VIEW_SOURCE_EXPOSED || a->name_len >= sizeof key) {
-        continue;
-      }
-      memcpy(key, a->name, a->name_len);
-      key[a->name_len] = '\0';
-      query_value(query, key, cur, sizeof cur);
-      if (!opened && form_open(&page, catalog, request, path) != 0) {
-        goto fail;
-      }
-      opened = 1;
-      if (page_str(&page, "<label>") != 0 || page_esc(&page, key, strlen(key)) != 0 ||
-          page_str(&page, " <input type=\"text\"") != 0 || attr(&page, "name", key) != 0 ||
-          attr(&page, "value", cur) != 0 || page_str(&page, "></label> ") != 0) {
-        goto fail;
-      }
-    }
-    if (opened && page_str(&page, "<button type=\"submit\">Show</button></form>") != 0) {
-      goto fail;
-    }
-  }
-  if (format == GDEFCORE_VIEW_FORMAT_LIST) {
-    if (page_str(&page, "<ul>") != 0) {
-      goto fail;
-    }
-    for (row = 0; row < gdefcore_view_result_rows(result); row++) {
-      if (page_str(&page, "<li>") != 0) {
-        goto fail;
-      }
-      for (col = 0; col < gdefcore_view_result_columns(result); col++) {
-        size_t n = 0;
-        const char * v = gdefcore_view_result_cell(result, row, col, &n);
-        if ((col > 0 && page_str(&page, " &middot; ") != 0) || page_esc(&page, v, n) != 0) {
-          goto fail;
-        }
-      }
-      if (page_str(&page, "</li>") != 0) {
-        goto fail;
-      }
-    }
-    if (page_str(&page, "</ul>") != 0) {
-      goto fail;
-    }
-  } else {
-    if (page_str(&page, "<table><thead><tr>") != 0) {
-      goto fail;
-    }
-    for (col = 0; col < gdefcore_view_result_columns(result); col++) {
-      size_t n = 0;
-      const char * l = gdefcore_view_result_label(result, col, &n);
-      if (page_str(&page, "<th>") != 0 || page_esc(&page, l, n) != 0 ||
-          page_str(&page, "</th>") != 0) {
-        goto fail;
-      }
-    }
-    if (page_str(&page, "</tr></thead><tbody>") != 0) {
-      goto fail;
-    }
-    for (row = 0; row < gdefcore_view_result_rows(result); row++) {
-      if (page_str(&page, "<tr>") != 0) {
-        goto fail;
-      }
-      for (col = 0; col < gdefcore_view_result_columns(result); col++) {
-        size_t n = 0;
-        const char * v = gdefcore_view_result_cell(result, row, col, &n);
-        if (page_str(&page, "<td>") != 0 || page_esc(&page, v, n) != 0 ||
-            page_str(&page, "</td>") != 0) {
-          goto fail;
-        }
-      }
-      if (page_str(&page, "</tr>") != 0) {
-        goto fail;
-      }
-    }
-    if (page_str(&page, "</tbody></table>") != 0) {
-      goto fail;
-    }
-  }
-  /* Paging: plain links that keep what the visitor chose. */
-  if (total > limit) {
-    if (page_str(&page, "<p>") != 0 ||
-        (page_no > 1 && pager_link(&page, catalog, request, path, params,
-                            n_params, page_no - 1, "Previous") != 0) ||
-        (page_no * limit < total &&
-            ((page_no > 1 && page_str(&page, " ") != 0) ||
-                pager_link(&page, catalog, request, path, params, n_params,
-                    page_no + 1, "Next") != 0)) ||
-        page_str(&page, "</p>") != 0) {
-      goto fail;
-    }
-  }
-  if (page_str(&page, "</body></html>") != 0) {
-    goto fail;
-  }
-  gdefcore_view_result_free(result);
-  gdefcore_view_def_free(catalog, owner);
   out->status = 200;
   out->reason = "OK";
   out->type = "text/html; charset=utf-8";
   out->body = page.p;
   out->len = page.n;
   return 0;
-fail:
-  gdefcore_view_result_free(result);
-  gdefcore_view_def_free(catalog, owner);
-  page_free(&page);
-  return -1;
+}
+
+int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, const char * path, const char * query,
+    struct GDEFWEB_Admin_Reply * out) {
+  const char * name = path + 3;
+  struct Query * q;
+  GDEFCORE_ViewRun_Options options;
+  GDEFCORE_ViewRun_Result run;
+  GDEFCORE_Result rc;
+  int result;
+  memset(out, 0, sizeof *out);
+  if (!name_segment_ok(name, strlen(name))) {
+    return view_not_found(out);
+  }
+  q = (struct Query *)gcu_allocator_malloc(alloc, sizeof *q);
+  if (q == NULL) {
+    return -1;
+  }
+  q->count = 0;
+  q->sort_len = 0;
+  q->page = 0;
+  if (read_query(query == NULL ? "" : query, q) != 0) {
+    gcu_allocator_free(alloc, q);
+    return view_not_found(out);
+  }
+  /* A visitor chooses arguments, a sort and a page: never a cap or a budget. */
+  memset(&options, 0, sizeof options);
+  options.size = sizeof options;
+  options.values = q->values;
+  options.value_count = q->count;
+  options.sort = q->sort;
+  options.sort_len = q->sort_len;
+  options.page = q->page;
+  options.base_path = path;
+  options.base_path_len = strlen(path);
+  memset(&run, 0, sizeof run);
+  run.size = sizeof run;
+  rc = gdefcore_viewrun(catalog, request, name, strlen(name), &options, &run);
+  gcu_allocator_free(alloc, q);
+  if (rc != GDEFCORE_OK) {
+    if (run.refusal == GDEFCORE_VIEWRUN_NOT_FOUND) {
+      result = view_not_found(out);
+    } else if (run.refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
+               run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
+      out->status = 422;
+      out->reason = "Unprocessable Content";
+      out->type = "text/plain; charset=utf-8";
+      result = reply_text(alloc, out, run.refusal_text, strlen(run.refusal_text), "\n");
+    } else {
+      result = -1;
+    }
+  } else if (run.format == GDEFCORE_VIEWRUN_PAGE) {
+    result = view_shell(alloc, catalog, request, name, &run, out);
+  } else {
+    const int csv = run.format == GDEFCORE_VIEWRUN_CSV;
+    out->status = 200;
+    out->reason = "OK";
+    out->type = csv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8";
+    /* The name is of letters, digits, `-` and `_`, checked above. */
+    snprintf(out->disposition, sizeof out->disposition, "attachment; filename=\"%s.%s\"", name,
+        csv ? "csv" : "json");
+    result = reply_text(alloc, out, run.body, run.body_len, "");
+  }
+  gdefcore_viewrun_result_free(catalog, &run);
+  return result;
 }

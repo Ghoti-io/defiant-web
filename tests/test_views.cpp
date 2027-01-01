@@ -31,7 +31,8 @@
 
 #include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/negotiate.h>
-#include <ghoti.io/defiant-core/view.h>
+#include <ghoti.io/defiant-core/settings.h>
+#include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/value.h>
 
 namespace {
@@ -109,7 +110,7 @@ class ViewsAdmin : public Edge {
       Allow(catalog, kType, action, {"admin"});
     }
     /* A program's first start declares and grants this; the fixture leaves it to the test. */
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare(catalog));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog));
     ASSERT_EQ(GDEFCORE_OK, gdefcore_view_declare_edit(catalog));
     ASSERT_EQ(GDEFCORE_OK,
         gdefcore_access_grant(catalog, "admin", 5, GDEFCORE_VIEW_EDIT_LABEL,
@@ -183,8 +184,213 @@ class ViewsAdmin : public Edge {
         "token=" + TokenOf(form.body, "save") + "&do=save" + rest);
   }
 
-  const std::string kRecipes = "&name=recipes&type=site.recipe&col0_field=title&col0_label=Title"
-                               "&col1_field=course&format=table&limit=25";
+  /* What the form posts for a view of recipes, after its name. */
+  static std::string Form(const std::string & rest) {
+    return "&type=site.recipe&published=1&format=page&limit=25" + rest;
+  }
+
+  const std::string kRecipes = "&name=recipes" +
+      Form("&col0_field=title&col0_label=Title&col1_field=course");
+
+  /* A code-built view of recipes, saved as the system would. */
+  struct Def {
+    std::vector<std::pair<std::string, std::string>> fields = {{"title", "Title"}};
+    std::vector<std::string> conditions = {"(= state \"published\")"};
+    std::vector<int> optional;
+    std::vector<std::pair<std::string, std::string>> sorts; /* name, path */
+    std::vector<std::pair<std::string, std::string>> args;  /* name, default */
+    int source = GDEFCORE_VIEW_SOURCE_EXPOSED;
+    std::string trim; /* of the list `notes` */
+    std::string action, permission, rule;
+    uint64_t page = 25;
+    int unchecked = 0;
+    int format = GDEFCORE_VIEWDEF_PAGE;
+  };
+
+  void Save(const std::string & name, const Def & d) {
+    std::vector<GDEFCORE_ViewDef_Field> fields;
+    std::vector<GDEFCORE_ViewDef_Filter> filters;
+    std::vector<GDEFCORE_ViewDef_Sort> sorts;
+    std::vector<GDEFCORE_ViewDef_SortKey> keys(d.sorts.size());
+    std::vector<GDEFCORE_ViewDef_Arg> args;
+    GDEFCORE_ViewDef_List list = {};
+    GDEFCORE_ViewDef_Action action = {sizeof action, d.action.data(), d.action.size()};
+    GDEFCORE_ViewDef_PathRule rule = {};
+    GDEFCORE_ViewDef def;
+    gdefcore_viewdef_init(&def);
+    def.name = name.data();
+    def.name_len = name.size();
+    def.base = kType;
+    def.base_len = strlen(kType);
+    for (const auto & f : d.fields) {
+      fields.push_back({sizeof(GDEFCORE_ViewDef_Field), f.first.data(), f.first.size(),
+          f.second.data(), f.second.size()});
+    }
+    def.fields = fields.data();
+    def.field_count = fields.size();
+    for (size_t i = 0; i < d.conditions.size(); i++) {
+      GDEFCORE_ViewDef_Filter f = {};
+      f.size = sizeof f;
+      f.condition = d.conditions[i].data();
+      f.condition_len = d.conditions[i].size();
+      f.optional = i < d.optional.size() ? d.optional[i] : 0;
+      filters.push_back(f);
+    }
+    def.filters = filters.data();
+    def.filter_count = filters.size();
+    for (size_t i = 0; i < d.sorts.size(); i++) {
+      keys[i] = {sizeof keys[i], d.sorts[i].second.data(), d.sorts[i].second.size(), 0};
+      const bool only = d.sorts[i].first == "default";
+      sorts.push_back({sizeof(GDEFCORE_ViewDef_Sort), d.sorts[i].first.data(),
+          d.sorts[i].first.size(), only ? "Default" : d.sorts[i].first.data(),
+          only ? 7 : d.sorts[i].first.size(), &keys[i], 1});
+    }
+    def.sorts = sorts.data();
+    def.sort_count = sorts.size();
+    for (const auto & a : d.args) {
+      args.push_back({sizeof(GDEFCORE_ViewDef_Arg), a.first.data(), a.first.size(), d.source,
+          a.second.data(), a.second.size()});
+    }
+    def.args = args.data();
+    def.arg_count = args.size();
+    if (!d.trim.empty()) {
+      list.size = sizeof list;
+      list.path = "notes";
+      list.path_len = 5;
+      list.trim = d.trim.data();
+      list.trim_len = d.trim.size();
+      def.lists = &list;
+      def.list_count = 1;
+    }
+    if (!d.action.empty()) {
+      def.actions = &action;
+      def.action_count = 1;
+    }
+    if (!d.rule.empty()) {
+      rule.size = sizeof rule;
+      rule.path = d.rule.data();
+      rule.path_len = d.rule.size();
+      rule.unchecked = 1;
+      def.rules = &rule;
+      def.rule_count = 1;
+    }
+    def.permission = d.permission.data();
+    def.permission_len = d.permission.size();
+    def.page_size = d.page;
+    def.unchecked = d.unchecked;
+    def.format = d.format;
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    GDEFCORE_Result rc = gdefcore_viewdef_stage(cs, &def);
+    size_t n = 0;
+    const char * why = gdefcore_changeset_refusal(cs, &n);
+    ASSERT_EQ(GDEFCORE_OK, rc) << name << ": " << std::string(why ? why : "", n);
+    /* One with checks off is applied only with what is off said back. */
+    std::string confirm = "core.viewdef";
+    if (d.unchecked || !d.rule.empty()) {
+      confirm += "\nView `" + name + "`: access checks are off for " +
+                 (d.unchecked ? std::string("the whole view") : "`" + d.rule + "`") + ".";
+    }
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, confirm.data(), confirm.size())) << name;
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  /* Everything the stored view @p name says. */
+  std::string Stored(const std::string & name) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_ViewDef * def = NULL;
+    char * text = NULL;
+    size_t n = 0;
+    std::string out;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_viewdef_get(catalog, name.data(), name.size(), &def)) << name;
+    if (def != NULL) {
+      EXPECT_EQ(GDEFCORE_OK, gdefcore_viewdef_explain(catalog, def, &text, &n, NULL, 0)) << name;
+      out.assign(text == NULL ? "" : text, n);
+      gdefcore_text_free(catalog, text);
+      gdefcore_viewdef_def_free(def);
+    }
+    gdefcore_catalog_destroy(catalog);
+    return out;
+  }
+
+  void Unpublish(const std::string & name) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    char ** ids = NULL;
+    size_t count = 0;
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_ids(catalog, "core.viewdef", 12, &ids, &count));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    for (size_t i = 0; i < count; i++) {
+      char ** texts = NULL;
+      size_t * lens = NULL;
+      size_t n = 0;
+      if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i], strlen(ids[i]),
+              "en", 2, "name", 4, &texts, &lens, &n) == GDEFCORE_OK) {
+        if (n > 0 && std::string(texts[0], lens[0]) == name) {
+          ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_unpublish(cs, ids[i], strlen(ids[i])));
+        }
+        gdefcore_values_free(catalog, texts, lens, n);
+      }
+    }
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12));
+    gdefcore_changeset_destroy(cs);
+    gdefcore_ids_free(catalog, ids, count);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  void Budget(const char * value) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_settings_declare(catalog));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_settings_stage(cs, GDEFCORE_SETTING_VIEW_ROW_BUDGET,
+            strlen(GDEFCORE_SETTING_VIEW_ROW_BUDGET), value, strlen(value), NULL));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.setting", 12));
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  /* A permission of its own name on the recipes, on one field where given, granted to @p roles. */
+  void Permit(const char * label, const char * action, const char * field,
+      const std::vector<std::string> & roles) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_Permission p;
+    memset(&p, 0, sizeof p);
+    p.size = sizeof p;
+    p.label = label;
+    p.label_len = strlen(label);
+    p.module_name = "site";
+    p.module_name_len = 4;
+    p.action = action;
+    p.action_len = strlen(action);
+    p.condition = GDEFCORE_ACCESS_ANY;
+    p.type_name = kType;
+    p.type_name_len = strlen(kType);
+    p.field = field;
+    p.field_len = field == NULL ? 0 : strlen(field);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog, &p));
+    for (const std::string & role : roles) {
+      ASSERT_EQ(GDEFCORE_OK, gdefcore_access_grant(catalog, role.c_str(), role.size(), label,
+                                 strlen(label), "core.role", 9));
+    }
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  void Grant(const std::string & role, const std::string & label) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_grant(catalog, role.c_str(), role.size(),
+                               label.c_str(), label.size(), "core.role", 9));
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  Reply Preview(const std::string & name, const std::string & cookie, const std::string & rest = "") {
+    Reply edit = Get(("/admin/views/" + name).c_str(), cookie);
+    return PostRaw(("/admin/views/" + name).c_str(), cookie,
+        "token=" + TokenOf(edit.body, "preview") + "&do=preview" + rest);
+  }
 };
 
 /* French for a request that says `where`, and links that say it. */
@@ -216,6 +422,8 @@ TEST_F(ViewsAdmin, AnEditorBuildsAViewAndItsPublicPageShowsTheRowsThePrincipalMa
   Recipe("Soup");
   Recipe("Stew");
   { Reply l = Get("/admin/views", ada_); EXPECT_TRUE(Has(l.body, "There is no view yet.")) << l.body; }
+  Reply blank = Get("/admin/views/new", ada_);
+  EXPECT_TRUE(Has(blank.body, "value=\"1\" name=\"published\" checked")) << "on for a new view";
   Reply made = SaveNew(ada_, kRecipes);
   ASSERT_EQ(303, made.status) << made.body;
   EXPECT_EQ("/admin/views/recipes", HeaderValue(made, "Location"));
@@ -223,34 +431,53 @@ TEST_F(ViewsAdmin, AnEditorBuildsAViewAndItsPublicPageShowsTheRowsThePrincipalMa
   Reply edit = Get("/admin/views/recipes", ada_);
   EXPECT_TRUE(Has(edit.body, "name=\"name\" value=\"recipes\" readonly"));
   EXPECT_TRUE(Has(edit.body, "name=\"col0_field\" value=\"title\""));
+  EXPECT_TRUE(Has(edit.body, "value=\"save\"")) << "what the form made, it can save: " << edit.body;
+  EXPECT_FALSE(Has(edit.body, "fieldset"));
   EXPECT_TRUE(Has(edit.body, "<h2>Fields of site.recipe</h2>")) << "the type's fields are listed";
-  EXPECT_TRUE(Has(edit.body, "join count")) << "with the formatters of a many-valued field";
   Reply page = Get("/v/recipes", ada_);
   EXPECT_EQ(200, page.status);
+  EXPECT_TRUE(Has(page.body, "<h1>recipes</h1>")) << page.body;
+  EXPECT_TRUE(Has(page.body, "<th>Title</th>")) << page.body;
   EXPECT_TRUE(Has(page.body, "<td>Soup</td>")) << page.body;
   EXPECT_TRUE(Has(page.body, "<td>Stew</td>"));
-  EXPECT_TRUE(Has(page.body, "<th>Title</th>"));
+  EXPECT_EQ("no-store", HeaderValue(page, "Cache-Control"));
+  EXPECT_EQ("nosniff", HeaderValue(page, "X-Content-Type-Options"));
+  EXPECT_EQ("", HeaderValue(page, "Content-Disposition"));
   Reply visitor = Get("/v/recipes", "");
   EXPECT_EQ(200, visitor.status);
   EXPECT_FALSE(Has(visitor.body, "Soup")) << "a visitor sees the rows the access filter lets them";
+  EXPECT_FALSE(Has(visitor.body, "Stew"));
+  EXPECT_TRUE(Has(visitor.body, "No results.")) << visitor.body;
   EXPECT_EQ(404, Get("/v/nothing", ada_).status);
   EXPECT_EQ(404, Get("/v/Bad%20Name", ada_).status);
+  /* Nothing is kept: a row added is on the next request. */
+  Recipe("Roast");
+  EXPECT_TRUE(Has(Get("/v/recipes", ada_).body, "<td>Roast</td>"));
 }
 
 TEST_F(ViewsAdmin, ARefusedSaveShowsTheCoresReasonAndGivesWhatWasTypedBack) {
   Open();
-  Reply bad = SaveNew(ada_, "&name=recipes&type=site.recipe&col0_field=nope&format=table&limit=25");
+  Reply bad = SaveNew(ada_, "&name=recipes" + Form("&col0_field=nope"));
   EXPECT_EQ(200, bad.status);
   EXPECT_TRUE(Has(bad.body, "Not saved: ")) << bad.body;
   EXPECT_TRUE(Has(bad.body, "nope")) << "the reason names the field";
   EXPECT_TRUE(Has(bad.body, "name=\"col0_field\" value=\"nope\"")) << "what was typed comes back";
   EXPECT_TRUE(NotThere(Get("/admin/views/recipes", ada_))) << "nothing was stored";
-  Reply cond = SaveNew(ada_, "&name=recipes&type=site.recipe&condition=%28%3D+field.nope+%22x%22%29"
-                             "&col0_field=title&format=table&limit=25");
+  Reply cond = SaveNew(ada_, "&name=recipes" +
+                                 Form("&condition=%28%3D+field.nope+%22x%22%29&col0_field=title"));
   EXPECT_EQ(200, cond.status);
   EXPECT_TRUE(Has(cond.body, "Not saved: "));
-  Reply limit = SaveNew(ada_, "&name=recipes&type=site.recipe&col0_field=title&format=table&limit=abc");
+  Reply limit = SaveNew(ada_, "&name=recipes&type=site.recipe&col0_field=title&format=page&limit=abc");
   EXPECT_TRUE(Has(limit.body, "Not saved: "));
+  /* A value too long for its input, or with a line break, is refused, never cut. */
+  for (const std::string & value : {std::string(121, 'h'), std::string("two%0Alines")}) {
+    Reply long_ = SaveNew(ada_, "&name=recipes" + Form("&col0_field=title&col0_label=" + value));
+    EXPECT_EQ(200, long_.status);
+    EXPECT_TRUE(Has(long_.body, "Not saved: a value is longer than this form takes")) << long_.body;
+  }
+  Reply format = SaveNew(ada_, "&name=recipes&type=site.recipe&col0_field=title&format=xml&limit=5");
+  EXPECT_TRUE(Has(format.body, "Not saved: "));
+  EXPECT_TRUE(NotThere(Get("/admin/views/recipes", ada_)));
   /* A name that is already a view is not silently replaced from the new form. */
   ASSERT_EQ(303, SaveNew(ada_, kRecipes).status);
   Reply again = SaveNew(ada_, kRecipes);
@@ -283,37 +510,67 @@ TEST_F(ViewsAdmin, WhoMayEditViewsDecidesWhatIsThereAndAnAreaWithoutItSeesNothin
 TEST_F(ViewsAdmin, AHostileValueIsInertInThePageThePreviewTheListAndTheFormats) {
   Open();
   Recipe(kHostile, kHostile);
-  ASSERT_EQ(303, SaveNew(ada_, "&name=bad&type=site.recipe&col0_field=title&col0_label=%3Cb%3EHead"
-                               "&col1_field=notes&col1_fmt=join&format=table&limit=25").status);
+  ASSERT_EQ(303, SaveNew(ada_, "&name=bad" + Form("&col0_field=title&col0_label=%3Cb%3EHead"
+                                                  "&col1_field=notes")).status);
   Reply page = Get("/v/bad", ada_);
   EXPECT_FALSE(Has(page.body, "<script>alert")) << page.body;
   EXPECT_FALSE(Has(page.body, "<b>Head"));
   EXPECT_TRUE(Has(page.body, "&lt;script&gt;"));
-  Reply edit = Get("/admin/views/bad", ada_);
-  Reply prev = PostRaw("/admin/views/bad", ada_,
-      "token=" + TokenOf(edit.body, "preview") + "&do=preview");
+  /* The preview is what the template drew, as the text of a frame that runs and
+   * posts nothing: none of it is markup of the admin page. */
+  Reply prev = Preview("bad", ada_);
   EXPECT_EQ(200, prev.status);
   EXPECT_TRUE(Has(prev.body, "<h2>Preview</h2>"));
+  EXPECT_TRUE(Has(prev.body, "<iframe class=\"preview\" title=\"Preview\" sandbox "
+                             "width=\"100%\" height=\"400\" srcdoc=\"")) << prev.body;
+  EXPECT_TRUE(Has(prev.body, "&amp;lt;script&amp;gt;")) << "escaped in the frame too";
+  EXPECT_TRUE(Has(prev.body, "&lt;table class=&quot;view&quot;&gt;")) << prev.body;
+  EXPECT_FALSE(Has(prev.body, "<table class=\"view\">")) << prev.body;
   EXPECT_FALSE(Has(prev.body, "<script>alert"));
   /* A hostile name is not a view's name and a hostile condition is refused, not run. */
   EXPECT_FALSE(Has(Get("/admin/views/%3Cscript%3E", ada_).body, "<script>"));
-  Reply hostile_cond = SaveNew(ada_, "&name=x&type=site.recipe&condition=" + Enc(kHostile) +
-                                     "&col0_field=title&format=table&limit=25");
+  Reply hostile_cond = SaveNew(ada_, "&name=x" + Form("&condition=" + Enc(kHostile) +
+                                                      "&col0_field=title"));
   EXPECT_FALSE(Has(hostile_cond.body, "<script>alert(1)</script>\"><img"))
       << "the condition comes back escaped";
-  /* A list, a CSV and a JSON of the same rows. */
-  ASSERT_EQ(303, SaveNew(ada_, "&name=bad-list&type=site.recipe&col0_field=title&format=list&limit=25").status);
+  /* The list template, a CSV and a JSON of the same rows. */
+  ASSERT_EQ(303, SaveNew(ada_, "&name=bad-list" + Form("&col0_field=title&template=view-list")).status);
   Reply list = Get("/v/bad-list", ada_);
-  EXPECT_TRUE(Has(list.body, "<li>&lt;script&gt;")) << list.body;
-  ASSERT_EQ(303, SaveNew(ada_, "&name=bad-csv&type=site.recipe&col0_field=title&format=csv&limit=25").status);
-  Reply csv = Get("/v/bad-csv", ada_);
-  EXPECT_TRUE(Has(HeaderValue(csv, "Content-Type"), "text/csv"));
-  EXPECT_EQ("nosniff", HeaderValue(csv, "X-Content-Type-Options"));
-  ASSERT_EQ(303, SaveNew(ada_, "&name=bad-json&type=site.recipe&col0_field=title&format=json&limit=25").status);
+  EXPECT_TRUE(Has(list.body, "<ul class=\"view\">")) << list.body;
+  EXPECT_FALSE(Has(list.body, "<script>alert")) << list.body;
+  Permit("Export recipes", "export", NULL, {"admin"});
+  ASSERT_EQ(303, SaveNew(ada_, "&name=bad-json&type=site.recipe&published=1&col0_field=title"
+                               "&format=json&limit=25").status);
   Reply json = Get("/v/bad-json", ada_);
-  EXPECT_TRUE(Has(HeaderValue(json, "Content-Type"), "application/json"));
+  ASSERT_EQ(200, json.status) << json.raw;
+  EXPECT_EQ("application/json; charset=utf-8", HeaderValue(json, "Content-Type"));
+  EXPECT_EQ("attachment; filename=\"bad-json.json\"", HeaderValue(json, "Content-Disposition"));
   EXPECT_EQ("nosniff", HeaderValue(json, "X-Content-Type-Options"));
+  EXPECT_EQ("no-store", HeaderValue(json, "Cache-Control"));
   EXPECT_FALSE(Has(json.body, "<script>")) << json.body;
+}
+
+TEST_F(ViewsAdmin, AFileIsWrittenOnlyForAnExportGrantAndAPreviewShowsItAsATable) {
+  Open();
+  Recipe("=1+1");
+  ASSERT_EQ(303, SaveNew(ada_, "&name=sheet&type=site.recipe&published=1&col0_field=title"
+                               "&format=csv&limit=25").status);
+  /* With no grant a file is a view that is not there, and the editor still previews it. */
+  Reply none = Get("/v/sheet", ada_);
+  EXPECT_EQ(404, none.status);
+  EXPECT_EQ(Get("/v/nothing", ada_).raw, none.raw);
+  EXPECT_EQ("", HeaderValue(none, "Content-Disposition"));
+  Reply prev = Preview("sheet", ada_);
+  EXPECT_TRUE(Has(prev.body, "&lt;td&gt;=1+1&lt;/td&gt;")) << prev.body;
+  Permit("Export recipes", "export", NULL, {"admin"});
+  Reply csv = Get("/v/sheet", ada_);
+  ASSERT_EQ(200, csv.status) << csv.raw;
+  EXPECT_EQ("text/csv; charset=utf-8", HeaderValue(csv, "Content-Type"));
+  EXPECT_EQ("attachment; filename=\"sheet.csv\"", HeaderValue(csv, "Content-Disposition"));
+  EXPECT_EQ("nosniff", HeaderValue(csv, "X-Content-Type-Options"));
+  EXPECT_EQ("no-store", HeaderValue(csv, "Cache-Control"));
+  EXPECT_EQ("title\r\n\"'=1+1\"\r\n", csv.body);
+  EXPECT_EQ(404, Get("/v/sheet", "").status);
 }
 
 TEST_F(ViewsAdmin, AnArgumentNarrowsTheRowsFromTheUrlAndAPreviewTakesExampleValues) {
@@ -321,26 +578,262 @@ TEST_F(ViewsAdmin, AnArgumentNarrowsTheRowsFromTheUrlAndAPreviewTakesExampleValu
   Recipe("Soup", "starter");
   Recipe("Stew", "main");
   Recipe("Roast", "main");
-  ASSERT_EQ(303, SaveNew(ada_, "&name=bycourse&type=site.recipe"
-                               "&condition=%28%3D+field.course+%24c%29&col0_field=title"
-                               "&arg0_name=c&arg0_source=exposed&arg0_fixed=main"
-                               "&format=table&limit=25").status);
+  ASSERT_EQ(303, SaveNew(ada_, "&name=bycourse" +
+                                   Form("&condition=%28%3D+field.course+%24c%29&col0_field=title"
+                                        "&arg0_name=c&arg0_source=exposed&arg0_fixed=main")).status);
   Reply defaulted = Get("/v/bycourse", ada_);
-  EXPECT_TRUE(Has(defaulted.body, "<td>Stew</td>")) << "the default of the argument";
+  EXPECT_TRUE(Has(defaulted.body, "<td>Stew</td>")) << "the default of the argument" << defaulted.body;
   EXPECT_FALSE(Has(defaulted.body, "<td>Soup</td>"));
   Reply starters = Get("/v/bycourse?c=starter", ada_);
   EXPECT_TRUE(Has(starters.body, "<td>Soup</td>"));
   EXPECT_FALSE(Has(starters.body, "<td>Stew</td>"));
-  EXPECT_TRUE(Has(starters.body, "<form method=\"get\" action=\"/v/bycourse\">"))
-      << "an exposed argument is a form";
+  EXPECT_TRUE(Has(starters.body, "method=\"get\" action=\"/v/bycourse\">"))
+      << "an exposed argument is a form: " << starters.body;
+  /* An empty value is one not given; a pair the view has no argument for changes nothing. */
+  EXPECT_EQ(defaulted.body, Get("/v/bycourse?c=&utm_source=x", ada_).body);
   /* A value that tries to be part of the condition is only a value. */
   Reply sly = Get("/v/bycourse?c=%22%29%20%28%3D%20field.title%20%22Soup", ada_);
+  EXPECT_EQ(200, sly.status);
   EXPECT_FALSE(Has(sly.body, "<td>Soup</td>")) << sly.body;
-  Reply edit = Get("/admin/views/bycourse", ada_);
-  Reply prev = PostRaw("/admin/views/bycourse", ada_,
-      "token=" + TokenOf(edit.body, "preview") + "&do=preview&p_c=starter");
-  EXPECT_TRUE(Has(prev.body, "<td>Soup</td>")) << prev.body;
-  EXPECT_FALSE(Has(prev.body, "<td>Stew</td>"));
+  Reply markup = Get("/v/bycourse?c=%22%3E%3Cscript%3E", ada_);
+  EXPECT_EQ(200, markup.status);
+  EXPECT_FALSE(Has(markup.body, "<script>")) << markup.body;
+  Reply prev = Preview("bycourse", ada_, "&p_c=starter");
+  EXPECT_TRUE(Has(prev.body, "&lt;td&gt;Soup&lt;/td&gt;")) << prev.body;
+  EXPECT_FALSE(Has(prev.body, "&lt;td&gt;Stew&lt;/td&gt;"));
+  Reply over = Preview("bycourse", ada_, "&p_c=" + std::string(257, 'a'));
+  EXPECT_TRUE(Has(over.body, "An example value is longer")) << over.body;
+  EXPECT_FALSE(Has(over.body, "<iframe"));
+}
+
+/* A query that cannot be read whole is not read at all: dropping a filter would widen. */
+TEST_F(ViewsAdmin, AQueryThatCannotBeReadWholeIsNotFound) {
+  Open();
+  Recipe("Soup", "starter");
+  Recipe("Stew", "main");
+  Def d;
+  d.conditions.push_back("(= field.course $c)");
+  d.optional = {0, 1};
+  d.args = {{"c", ""}};
+  Save("narrow", d);
+  /* CONTROL: without the argument both rows show, with it one. */
+  Reply all = Get("/v/narrow", ada_);
+  EXPECT_TRUE(Has(all.body, "Soup") && Has(all.body, "Stew")) << all.body;
+  EXPECT_FALSE(Has(Get("/v/narrow?c=main", ada_).body, "Soup"));
+  const Reply missing = Get("/v/nothing", ada_);
+  EXPECT_EQ(200, Get(("/v/narrow?c=" + std::string(256, 'a')).c_str(), ada_).status);
+  std::string many = "/v/narrow?c=main";
+  for (int i = 0; i < 70; i++) {
+    many += "&x" + std::to_string(i) + "=1";
+  }
+  for (const std::string & path : {"/v/narrow?c=" + std::string(257, 'a'),
+           std::string("/v/narrow?c=%zz"), std::string("/v/narrow?c=%4"),
+           std::string("/v/narrow?%zz=1"), std::string("/v/narrow?c=%FF"),
+           std::string("/v/narrow?c=a%00b"), std::string("/v/narrow?page=x"),
+           std::string("/v/narrow?page=-1"), std::string("/v/narrow?page=1000000000"),
+           std::string("/v/narrow?sort=nope"), many}) {
+    Reply r = Get(path.c_str(), ada_);
+    EXPECT_EQ(404, r.status) << path;
+    EXPECT_EQ(missing.raw, r.raw) << path;
+  }
+}
+
+TEST_F(ViewsAdmin, EveryReasonAViewIsNotThereIsOneAnswer) {
+  Open();
+  Recipe("Soup", "main");
+  const std::string nina = Person("nina", false);
+  Grant("role-nina", std::string("read ") + kType);
+  Permit("See course", "read", "course", {"admin"});
+  Permit("See specials", "see.special", NULL, {"admin"});
+  Def hidden;
+  hidden.conditions.push_back("(= field.course \"main\")");
+  Save("hidden", hidden);
+  Def special;
+  special.permission = "see.special";
+  Save("special", special);
+  Save("down", Def());
+  Save("gone", Def());
+  /* CONTROL: someone entitled has each of them, and nina a plain one. */
+  for (const char * path : {"/v/hidden", "/v/special", "/v/down", "/v/gone"}) {
+    EXPECT_EQ(200, Get(path, ada_).status) << path;
+  }
+  EXPECT_EQ(200, Get("/v/down", nina).status);
+  Unpublish("down");
+  Reply edit = Get("/admin/views/gone", ada_);
+  ASSERT_EQ(303, PostRaw("/admin/views/gone", ada_,
+      "token=" + TokenOf(edit.body, "delete") + "&do=delete&confirm=gone").status);
+  const Reply missing = Get("/v/nothing", nina);
+  ASSERT_EQ(404, missing.status);
+  for (const char * path : {"/v/hidden", "/v/special", "/v/down", "/v/gone"}) {
+    Reply r = Get(path, nina);
+    EXPECT_EQ(404, r.status) << path;
+    EXPECT_EQ(missing.raw, r.raw) << path;
+  }
+  /* Unpublished is not there for the editor's page or preview either. */
+  EXPECT_EQ(404, Get("/v/down", ada_).status);
+  Reply prev = Preview("down", ada_);
+  EXPECT_FALSE(Has(prev.body, "<iframe")) << prev.body;
+  EXPECT_FALSE(Has(prev.body, "Soup")) << prev.body;
+  EXPECT_TRUE(Has(prev.body, "The saved view shows you nothing.")) << prev.body;
+}
+
+TEST_F(ViewsAdmin, AViewOverItsBudgetIsRefusedWithItsReasonAndOnlyToOneWhoMayRunIt) {
+  Open();
+  Recipe("Soup", "main", "one");
+  Recipe("Stew", "main", "two");
+  const std::string nina = Person("nina", false);
+  Permit("See specials", "see.special", NULL, {"admin"});
+  Def special;
+  special.permission = "see.special";
+  Save("special", special);
+  Def all;
+  all.fields.push_back({"notes", ""});
+  Save("all", all);
+  const Reply whole = Get("/v/all", ada_);
+  ASSERT_EQ(200, whole.status);
+  /* A visitor chooses no cap and no budget. */
+  for (const char * path : {"/v/all?row_budget=1", "/v/all?list_cap=1", "/v/all?cap=1",
+           "/v/all?limit=1"}) {
+    Reply r = Get(path, ada_);
+    EXPECT_EQ(200, r.status) << path;
+    EXPECT_EQ(whole.body, r.body) << path;
+  }
+  Budget("1");
+  Reply over = Get("/v/all", ada_);
+  EXPECT_EQ(422, over.status) << over.raw;
+  EXPECT_EQ("The view returns more rows than the site allows in one run.\n", over.body);
+  EXPECT_EQ("text/plain; charset=utf-8", HeaderValue(over, "Content-Type"));
+  EXPECT_EQ("no-store", HeaderValue(over, "Cache-Control"));
+  EXPECT_EQ("nosniff", HeaderValue(over, "X-Content-Type-Options"));
+  EXPECT_EQ(422, Get("/v/special", ada_).status);
+  Reply blind = Get("/v/special", nina);
+  EXPECT_EQ(404, blind.status) << "a 422 tells no one a view is there who may not run it";
+  EXPECT_EQ(Get("/v/nothing", nina).raw, blind.raw);
+  EXPECT_EQ(404, Get("/v/nothing", ada_).status);
+  Reply prev = Preview("all", ada_);
+  EXPECT_TRUE(Has(prev.body, "The view returns more rows than the site allows")) << prev.body;
+  EXPECT_FALSE(Has(prev.body, "Soup"));
+}
+
+TEST_F(ViewsAdmin, APreviewRunsAsTheEditorAndSaysWhyABrokenViewDoesNotRun) {
+  Open();
+  Recipe("Soup");
+  const std::string maker = Person("max", true);
+  ASSERT_EQ(303, SaveNew(ada_, kRecipes).status);
+  EXPECT_TRUE(Has(Preview("recipes", ada_).body, "Soup"));
+  /* One who may edit views and read no recipe sees none. */
+  Reply blind = Preview("recipes", maker);
+  EXPECT_TRUE(Has(blind.body, "<p>0 rows match; 0 are shown.</p>")) << blind.body;
+  EXPECT_FALSE(Has(blind.body, "Soup"));
+  /* The type loses a field the view shows, by a restore or by a module; here the
+   * definition stops resolving with the permission it names. */
+  Permit("See specials", "see.special", NULL, {"admin"});
+  Def d;
+  d.permission = "see.special";
+  Save("broken", d);
+  GDEFCORE_Catalog * catalog = Catalog();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_access_revoke(catalog, "admin", 5, "See specials", 12));
+  gdefcore_catalog_destroy(catalog);
+  Reply refused = Preview("broken", ada_);
+  EXPECT_TRUE(Has(refused.body, "The saved view shows you nothing.")) << refused.body;
+  EXPECT_FALSE(Has(refused.body, "Soup"));
+}
+
+TEST_F(ViewsAdmin, ARicherViewCannotBeSavedFromTheForm) {
+  Open();
+  Recipe("Soup", "main", "one");
+  Permit("See specials", "see.special", NULL, {"admin"});
+  std::vector<std::pair<std::string, Def>> rich;
+  {
+    Def d;
+    d.fields.push_back({"notes", ""});
+    d.trim = "(= (path \"@value\") \"one\")";
+    rich.push_back({"trim", d});
+  }
+  {
+    Def d;
+    d.conditions.push_back("(= field.course \"main\")");
+    d.conditions.push_back("(= field.title \"Soup\")");
+    rich.push_back({"two-conditions", d});
+  }
+  {
+    Def d;
+    d.conditions.push_back("(= field.course $c)");
+    d.optional = {0, 1};
+    d.args = {{"c", ""}};
+    rich.push_back({"optional", d});
+  }
+  { Def d; d.unchecked = 1; rich.push_back({"unchecked", d}); }
+  { Def d; d.rule = "title"; rich.push_back({"rule", d}); }
+  { Def d; d.action = "update"; rich.push_back({"action", d}); }
+  { Def d; d.permission = "see.special"; rich.push_back({"permission", d}); }
+  { Def d; d.sorts = {{"default", "title"}, {"other", "course"}}; rich.push_back({"sorts", d}); }
+  { Def d; d.sorts = {{"by-title", "title"}}; rich.push_back({"sort-name", d}); }
+  {
+    Def d;
+    std::string any = "(or";
+    for (char n = 'a'; n <= 'i'; n++) {
+      any += std::string(" (= field.title $") + n + ")";
+      d.args.push_back({std::string(1, n), "x"});
+    }
+    d.conditions.push_back(any + ")");
+    rich.push_back({"nine-arguments", d});
+  }
+  {
+    Def d;
+    d.conditions.push_back("(= field.course $c)");
+    d.args = {{"c", std::string(257, 'v')}};
+    rich.push_back({"long-default", d});
+  }
+  {
+    Def d;
+    d.conditions.push_back("(= field.course $c)");
+    d.args = {{"c", "two\nlines"}};
+    rich.push_back({"line-break", d});
+  }
+  /* CONTROL: a code-built view the form can express is saved from it, and says the same after. */
+  {
+    Def d;
+    d.fields.push_back({"notes", "Notes"});
+    d.conditions.push_back("(= field.course $c)");
+    d.args = {{"c", "main"}};
+    d.sorts = {{"default", "title"}};
+    Save("plain", d);
+    const std::string before = Stored("plain");
+    Reply edit = Get("/admin/views/plain", ada_);
+    ASSERT_TRUE(Has(edit.body, "value=\"save\"")) << edit.body;
+    Reply saved = PostRaw("/admin/views/plain", ada_, "token=" + TokenOf(edit.body, "save") +
+        "&do=save&name=plain" +
+        Form("&col0_field=title&col0_label=Title&col1_field=notes&col1_label=Notes"
+             "&condition=%28%3D+field.course+%24c%29&sort=title"
+             "&arg0_name=c&arg0_source=exposed&arg0_fixed=main"));
+    ASSERT_EQ(303, saved.status) << saved.body;
+    EXPECT_EQ(before, Stored("plain"));
+  }
+  for (const auto & one : rich) {
+    const std::string & name = one.first;
+    const std::string path = "/admin/views/" + name;
+    Save(name, one.second);
+    const std::string before = Stored(name);
+    Reply edit = Get(path.c_str(), ada_);
+    ASSERT_EQ(200, edit.status) << name;
+    EXPECT_TRUE(Has(edit.body, "cannot be saved from here")) << name << edit.body;
+    EXPECT_TRUE(Has(edit.body, "<fieldset disabled>")) << name;
+    EXPECT_TRUE(Has(edit.body, "What it says:")) << name;
+    EXPECT_FALSE(Has(edit.body, "value=\"save\"")) << name;
+    /* A post that tries all the same, as a plain view under its name. */
+    Reply posted = PostRaw(path.c_str(), ada_, "token=" + TokenOf(edit.body, "delete") +
+        "&do=save&name=" + name + Form("&col0_field=title"));
+    EXPECT_EQ(200, posted.status) << name;
+    EXPECT_TRUE(Has(posted.body, "Not saved: this view is read-only here.")) << name << posted.body;
+    EXPECT_EQ(before, Stored(name)) << name;
+  }
+  /* A read-only view can still be previewed and deleted. */
+  EXPECT_TRUE(Has(Preview("trim", ada_).body, "<iframe"));
+  Reply edit = Get("/admin/views/trim", ada_);
+  EXPECT_EQ(303, PostRaw("/admin/views/trim", ada_,
+      "token=" + TokenOf(edit.body, "delete") + "&do=delete&confirm=trim").status);
+  EXPECT_TRUE(NotThere(Get("/admin/views/trim", ada_)));
 }
 
 TEST_F(ViewsAdmin, APagerAndAFilterFormKeepTheVisitorsLanguage) {
@@ -348,21 +841,18 @@ TEST_F(ViewsAdmin, APagerAndAFilterFormKeepTheVisitorsLanguage) {
   for (int i = 0; i < 3; i++) {
     Recipe("Dish " + std::to_string(i), "a&b");
   }
-  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe"
+  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe&published=1&format=page&limit=2"
                                "&condition=%28%3D+field.course+%24c%29&col0_field=title"
-                               "&arg0_name=c&arg0_source=exposed&arg0_fixed=main"
-                               "&format=table&limit=2").status);
+                               "&arg0_name=c&arg0_source=exposed&arg0_fixed=main").status);
   GDEFCORE_Catalog * catalog = Catalog();
   Languages(catalog, "en fr");
   Reply page = Get("/fr/v/small?c=a%26b", ada_);
   ASSERT_EQ(200, page.status) << page.raw;
   EXPECT_EQ("fr", HeaderValue(page, "Content-Language"));
   EXPECT_TRUE(Has(page.body, "<html lang=\"fr\">")) << page.body;
-  EXPECT_TRUE(Has(page.body, "<form method=\"get\" action=\"/fr/v/small\">"))
-      << page.body;
+  EXPECT_TRUE(Has(page.body, "method=\"get\" action=\"/fr/v/small\">")) << page.body;
   /* What the visitor chose goes on to the next page, encoded. */
-  EXPECT_TRUE(Has(page.body, "href=\"/fr/v/small?c=a%26b&amp;page=2\""))
-      << page.body;
+  EXPECT_TRUE(Has(page.body, "href=\"/fr/v/small?c=a%26b&amp;page=2\"")) << page.body;
   /* With the language in the query, the form carries it too. */
   GDEFCORE_Changeset * cs = NULL;
   const char * methods = "core.url_prefix core.query core.browser";
@@ -375,12 +865,10 @@ TEST_F(ViewsAdmin, APagerAndAFilterFormKeepTheVisitorsLanguage) {
   gdefcore_changeset_destroy(cs);
   page = Get("/v/small?c=a%26b&language=fr", ada_);
   ASSERT_EQ(200, page.status) << page.raw;
-  EXPECT_TRUE(Has(page.body, "<form method=\"get\" action=\"/v/small\">"
-                             "<input type=\"hidden\" name=\"language\" "
+  EXPECT_TRUE(Has(page.body, "action=\"/v/small\"><input type=\"hidden\" name=\"language\" "
                              "value=\"fr\">"))
       << page.body;
-  EXPECT_TRUE(Has(page.body,
-      "href=\"/v/small?c=a%26b&amp;page=2&amp;language=fr\""))
+  EXPECT_TRUE(Has(page.body, "href=\"/v/small?c=a%26b&amp;page=2&amp;language=fr\""))
       << page.body;
   gdefcore_catalog_destroy(catalog);
 }
@@ -388,10 +876,9 @@ TEST_F(ViewsAdmin, APagerAndAFilterFormKeepTheVisitorsLanguage) {
 TEST_F(ViewsAdmin, AFilterFormDoesNotEncodeAQueryValueTwice) {
   Open();
   Recipe("Soup", "a");
-  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe"
-                               "&condition=%28%3D+field.course+%24c%29&col0_field=title"
-                               "&arg0_name=c&arg0_source=exposed&arg0_fixed=a"
-                               "&format=table&limit=2").status);
+  ASSERT_EQ(303, SaveNew(ada_, "&name=small" +
+                                   Form("&condition=%28%3D+field.course+%24c%29&col0_field=title"
+                                        "&arg0_name=c&arg0_source=exposed&arg0_fixed=a")).status);
   GDEFCORE_Catalog * catalog = Catalog();
   Languages(catalog, "en fr");
   UseHost();
@@ -424,15 +911,21 @@ TEST_F(ViewsAdmin, APagePagesAndADeleteNeedsItsNameTypedAndAFreshForm) {
   for (int i = 0; i < 5; i++) {
     Recipe("Dish" + std::to_string(i));
   }
-  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe&col0_field=title&format=table&limit=2").status);
+  ASSERT_EQ(303, SaveNew(ada_, "&name=small&type=site.recipe&published=1&col0_field=title"
+                               "&sort=title&format=page&limit=2").status);
   Reply first = Get("/v/small", ada_);
-  EXPECT_TRUE(Has(first.body, "page=2")) << first.body;
-  EXPECT_FALSE(Has(first.body, "Previous"));
+  EXPECT_TRUE(Has(first.body, "rel=\"next\" href=\"/v/small?page=2\"")) << first.body;
+  EXPECT_FALSE(Has(first.body, "rel=\"prev\""));
   Reply last = Get("/v/small?page=3", ada_);
-  EXPECT_TRUE(Has(last.body, "Previous"));
-  EXPECT_FALSE(Has(last.body, "page=4"));
+  EXPECT_TRUE(Has(last.body, "rel=\"prev\""));
+  EXPECT_FALSE(Has(last.body, "rel=\"next\""));
   EXPECT_EQ(1u, Count(last.body, "<td>")) << "the last page holds the one row left";
+  EXPECT_TRUE(Has(last.body, "<td>Dish4</td>")) << last.body;
   EXPECT_EQ(2u, Count(first.body, "<td>"));
+  Reply past = Get("/v/small?page=99", ada_);
+  EXPECT_EQ(200, past.status);
+  EXPECT_TRUE(Has(past.body, "No results.")) << past.body;
+  EXPECT_TRUE(Has(past.body, "rel=\"prev\"")) << past.body;
   Reply edit = Get("/admin/views/small", ada_);
   const std::string drop = TokenOf(edit.body, "delete");
   Reply wrong = PostRaw("/admin/views/small", ada_, "token=" + drop + "&do=delete&confirm=other");
@@ -441,7 +934,8 @@ TEST_F(ViewsAdmin, APagePagesAndADeleteNeedsItsNameTypedAndAFreshForm) {
   EXPECT_FALSE(NotThere(Get("/admin/views/small", ada_)));
   /* A save changes the view, so a form drawn before it is out of date. */
   Reply saved = PostRaw("/admin/views/small", ada_, "token=" + TokenOf(edit.body, "save") +
-      "&do=save&name=small&type=site.recipe&col0_field=title&format=table&limit=3");
+      "&do=save&name=small&type=site.recipe&published=1&col0_field=title&sort=title"
+      "&format=page&limit=3");
   ASSERT_EQ(303, saved.status) << saved.body;
   Reply stale = PostRaw("/admin/views/small", ada_, "token=" + drop + "&do=delete&confirm=small");
   EXPECT_EQ(200, stale.status);

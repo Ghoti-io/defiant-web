@@ -58,12 +58,13 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
 int gdefweb_views_public_path(const char * path);
 
 /**
- * @brief The public page of a view, for the request's principal: the rows the
- * access filter lets them see, as an HTML table or list, CSV or JSON as the
- * view says. @p query is the raw query string (arguments, `page`). A view that
- * is not there answers as a page that is not there. Returns 0 with @p out
- * filled (the body is the caller's to free), or -1 for an error that is not the
- * visitor's.
+ * @brief The public page of a view, run for the request's principal: the
+ * site's page around what the view's template drew, or a CSV or JSON file as
+ * the view says. @p query is the raw query string (arguments, `sort`, `page`).
+ * A view that is not there for this reader answers 404, whatever the reason;
+ * one over a budget or a limit answers 422 with the reason. Returns 0 with
+ * @p out filled (the body is the caller's to free), or -1 for an error that is
+ * not the visitor's.
  */
 int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * path, const char * query,
