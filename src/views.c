@@ -35,8 +35,8 @@
  * from the filled form, and unless gdefcore_viewdef_explain() gives one text
  * for both, saving would drop something.
  *
- * A preview runs the saved view as the signed-in editor with example argument
- * values, and shows what it drew in a sandboxed frame: a template is site data
+ * A preview runs the saved view, published or not, as the signed-in editor with
+ * example argument values, and shows what it drew in a sandboxed frame: a template is site data
  * and nothing it prints acts on the admin page. /v/<name> serves a view to a
  * visitor (gdefcore_viewrun()). Who may write a view is the permission
  * GDEFCORE_VIEW_EDIT, which the core asks of the changeset as well as the
@@ -535,7 +535,9 @@ static void build_def(const struct Draft * d, struct Built * b) {
 }
 
 /* Whether a save from the form filled from @p def would keep all it says: 1,
- * 0 (the view is read-only here), or -1 when it cannot be told. */
+ * 0 (the view is read-only here), or -1 when it cannot be told. A view that no
+ * longer resolves cannot be explained, so it is compared member by member:
+ * one the form can say is repaired here. */
 static int expressible(struct Ctx * c, const GDEFCORE_ViewDef * def) {
   struct Draft d;
   struct Built b;
@@ -551,6 +553,9 @@ static int expressible(struct Ctx * c, const GDEFCORE_ViewDef * def) {
   }
   build_def(&d, &b);
   rc = gdefcore_viewdef_explain(c->catalog, def, &stored, &stored_n, NULL, 0);
+  if (rc == GDEFCORE_ERR_INVALID) {
+    return gdefcore_viewdef_same(def, &b.def);
+  }
   if (rc == GDEFCORE_OK) {
     rc = gdefcore_viewdef_explain(c->catalog, &b.def, &again, &again_n, NULL, 0);
   }
@@ -650,6 +655,23 @@ static int field_table(struct Ctx * c, struct Page * page, const char * type) {
 
 /* A view's preview: the saved view run as the signed-in editor. What the
  * template drew goes in a frame that runs nothing and posts nothing. */
+/* A run's result, its body overwritten before it is given back. */
+static void result_free(GDEFCORE_Catalog * catalog, GDEFCORE_ViewRun_Result * run) {
+  if (run->body != NULL) {
+    wipe(run->body, run->body_len);
+  }
+  gdefcore_viewrun_result_free(catalog, run);
+}
+
+static int preview_frame(struct Page * page, const GDEFCORE_ViewRun_Result * run) {
+  return page_str(page, "<iframe class=\"preview\" title=\"Preview\" sandbox "
+                        "width=\"100%\" height=\"400\" srcdoc=\"") != 0 ||
+                 page_esc(page, run->body, run->body_len) != 0 ||
+                 page_str(page, "\"></iframe>") != 0
+             ? -1
+             : 0;
+}
+
 static int preview_section(struct Ctx * c, struct Page * page, const GDEFCORE_ViewDef * def,
     const char * body, size_t body_len) {
   GDEFCORE_ViewRun_Value values[GDEFCORE_VIEWDEF_MAX_ARGS];
@@ -693,16 +715,18 @@ static int preview_section(struct Ctx * c, struct Page * page, const GDEFCORE_Vi
   options.as_page = 1;
   memset(&run, 0, sizeof run);
   run.size = sizeof run;
-  rc = gdefcore_viewrun(c->catalog, c->request, def->name, def->name_len, &options, &run);
+  /* What the form edits: the current revision, published or not. */
+  rc = gdefcore_viewrun_def(c->catalog, c->request, def, &options, &run);
   if (rc == GDEFCORE_OK) {
     char count[64];
     snprintf(count, sizeof count, "<p>%llu rows match; %llu are shown.</p>",
         (unsigned long long)run.total, (unsigned long long)run.rows);
-    failed = page_str(page, count) != 0 ||
-             page_str(page, "<iframe class=\"preview\" title=\"Preview\" sandbox "
-                            "width=\"100%\" height=\"400\" srcdoc=\"") != 0 ||
-             page_esc(page, run.body, run.body_len) != 0 ||
-             page_str(page, "\"></iframe>") != 0;
+    failed = page_str(page, count) != 0 || preview_frame(page, &run) != 0;
+  } else if (run.refusal == GDEFCORE_VIEWRUN_BAD_ARGUMENT) {
+    failed = page_str(page, "<p>") != 0 ||
+             page_esc(page, run.refusal_text, strlen(run.refusal_text)) != 0 ||
+             page_str(page, "</p>") != 0 ||
+             (run.body != NULL && preview_frame(page, &run) != 0);
   } else if (run.refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
              run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
     failed = page_str(page, "<p>") != 0 ||
@@ -722,8 +746,23 @@ static int preview_section(struct Ctx * c, struct Page * page, const GDEFCORE_Vi
     failed = rc == GDEFCORE_ERR_OOM ||
              page_str(page, "<p>The saved view does not run.</p>") != 0;
   }
-  gdefcore_viewrun_result_free(c->catalog, &run);
+  result_free(c->catalog, &run);
   return failed ? -1 : 0;
+}
+
+/* That the stored view no longer runs, and why; nothing when it does. */
+static int broken_note(struct Ctx * c, struct Page * page, const GDEFCORE_ViewDef * def) {
+  char why[512];
+  why[0] = '\0';
+  if (gdefcore_viewdef_validate(c->catalog, def, why, sizeof why) != GDEFCORE_ERR_INVALID ||
+      why[0] == '\0') {
+    return 0;
+  }
+  return page_str(page, "<p class=\"notice\">This view does not run: ") != 0 ||
+                 page_esc(page, why, strlen(why)) != 0 ||
+                 page_str(page, " Change it and save.</p>") != 0
+             ? -1
+             : 0;
 }
 
 /* Why a view is read-only here, and all it says. */
@@ -867,6 +906,9 @@ static int form_page(struct Ctx * c, const struct Draft * d, const char * entity
     goto fail;
   }
   if (editable) {
+    if (def != NULL && broken_note(c, &page, def) != 0) {
+      goto fail;
+    }
     if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
         page_esc(&page, entity[0] != '\0' ? d->name : "new",
             entity[0] != '\0' ? strlen(d->name) : 3) != 0 ||
@@ -1382,6 +1424,7 @@ static int reply_text(const GDEFWEB_Allocator * alloc, struct GDEFWEB_Admin_Repl
 static int view_shell(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, const char * name, const GDEFCORE_ViewRun_Result * run,
     struct GDEFWEB_Admin_Reply * out) {
+  const char * notice = run->refusal == GDEFCORE_VIEWRUN_BAD_ARGUMENT ? run->refusal_text : NULL;
   struct Page page;
   char lang[GDEFCORE_LANGUAGE_TAG_SIZE];
   size_t lang_n = 0;
@@ -1396,6 +1439,9 @@ static int view_shell(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalo
   lang[lang_n] = '\0';
   if (html_head(&page, lang, name) != 0 || page_str(&page, "<h1>") != 0 ||
       page_esc(&page, name, strlen(name)) != 0 || page_str(&page, "</h1>") != 0 ||
+      (notice != NULL &&
+          (page_str(&page, "<p class=\"notice\" role=\"alert\">") != 0 ||
+              page_esc(&page, notice, strlen(notice)) != 0 || page_str(&page, "</p>") != 0)) ||
       page_add(&page, run->body, run->body_len) != 0 ||
       page_str(&page, "</body></html>") != 0) {
     page_free(&page);
@@ -1450,8 +1496,16 @@ int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
   if (rc != GDEFCORE_OK) {
     if (run.refusal == GDEFCORE_VIEWRUN_NOT_FOUND) {
       result = view_not_found(out);
+    } else if (run.refusal == GDEFCORE_VIEWRUN_BAD_ARGUMENT && run.body != NULL) {
+      /* The page with its form, so the value can be put right. */
+      result = view_shell(alloc, catalog, request, name, &run, out);
+      if (result == 0) {
+        out->status = 422;
+        out->reason = "Unprocessable Content";
+      }
     } else if (run.refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
-               run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE) {
+               run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE ||
+               run.refusal == GDEFCORE_VIEWRUN_BAD_ARGUMENT) {
       out->status = 422;
       out->reason = "Unprocessable Content";
       out->type = "text/plain; charset=utf-8";
@@ -1471,6 +1525,6 @@ int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
         csv ? "csv" : "json");
     result = reply_text(alloc, out, run.body, run.body_len, "");
   }
-  gdefcore_viewrun_result_free(catalog, &run);
+  result_free(catalog, &run);
   return result;
 }

@@ -974,6 +974,137 @@ TEST_F(Copies, TheHostBuildsTheCopiesAndTheAnswersDoNotChange) {
   EXPECT_EQ(alpha, Page("alpha.example"));
 }
 
+/* A client that writes the first part of its request, and the rest only when
+ * the test says. */
+struct HalfClient {
+  Exchange ex;
+  std::string rest;
+  bool waiting = false;
+
+  static void Run(void * arg) {
+    HalfClient * me = static_cast<HalfClient *>(arg);
+    Exchange * ex = &me->ex;
+    GCU_Socket * sock = NULL;
+    GCU_Socket_Address addr;
+    GCU_Loop_Op op;
+    const uint8_t ip[4] = {127, 0, 0, 1};
+    char buf[4096];
+    gcu_socket_address_ipv4(&addr, ip, ex->port);
+    gcu_loop_op_init(&op, NULL, NULL);
+    ex->fail = 1;
+    if (gcu_socket_create(&sock, GCU_SOCKET_IPV4, GCU_SOCKET_STREAM, NULL) ==
+            GCU_SOCKET_OK &&
+        gcu_loop_connect(ex->loop, &op, sock, &addr) == GCU_LOOP_OK &&
+        gcu_loop_fiber_wait(&op) == GCU_LOOP_OK &&
+        gcu_loop_write(ex->loop, &op, sock, ex->request.data(),
+            ex->request.size()) == GCU_LOOP_OK &&
+        gcu_loop_fiber_wait(&op) == GCU_LOOP_OK) {
+      me->waiting = true;
+      (void)gcu_fiber_yield();
+      if (gcu_loop_write(ex->loop, &op, sock, me->rest.data(),
+              me->rest.size()) == GCU_LOOP_OK &&
+          gcu_loop_fiber_wait(&op) == GCU_LOOP_OK) {
+        ex->fail = 0;
+        while (gcu_loop_read(ex->loop, &op, sock, buf, sizeof buf) ==
+                   GCU_LOOP_OK &&
+               gcu_loop_fiber_wait(&op) == GCU_LOOP_OK &&
+               op.result.status == GCU_LOOP_OK && op.result.bytes != 0) {
+          ex->response.append(buf, op.result.bytes);
+        }
+      }
+    }
+    gcu_socket_close(sock);
+    ex->client_done = 1;
+  }
+};
+
+/* Maintenance waits for a request that is waiting on its socket. */
+TEST_F(Copies, NoWorkIsDoneWhileARequestIsWaiting) {
+  ASSERT_FALSE(HasFatalFailure());
+  GCU_Socket_Address local;
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_server_local(server_, &local));
+  ASSERT_EQ(GCU_SOCKET_IPV4, local.family);
+  HalfClient client;
+  client.ex.loop = gdefweb_server_loop(server_);
+  client.ex.port = local.port;
+  client.ex.request = "GET /fr/v/items HTTP/1.1\r\nHost: alpha.example\r\n";
+  client.ex.client_done = 0;
+  client.rest = "\r\n";
+  GCU_Fiber * fiber = NULL;
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_server_accept_one(server_));
+  ASSERT_EQ(GCU_FIBER_OK,
+      gcu_fiber_create(&fiber, HalfClient::Run, &client,
+          GCU_FIBER_DEFAULT_STACK_SIZE, NULL));
+  ASSERT_EQ(GCU_FIBER_OK, gcu_fiber_switch_to(fiber));
+  for (int i = 0;
+       i < 500 && !(client.waiting && gdefweb_server_serving(server_)); i++) {
+    ASSERT_EQ(GCU_LOOP_OK, gcu_loop_run_once(client.ex.loop, 10));
+  }
+  ASSERT_TRUE(client.waiting);
+  ASSERT_NE(0, gdefweb_server_serving(server_));
+  for (int i = 0; i < 20; i++) {
+    EXPECT_NE(0, Turn());
+  }
+  EXPECT_EQ(kPending, State(id_));
+  EXPECT_EQ(kPending, State(beta_));
+  ASSERT_EQ(GCU_FIBER_OK, gcu_fiber_switch_to(fiber));
+  ASSERT_TRUE(Pump(&client.ex, 20000));
+  EXPECT_EQ(0, client.ex.fail);
+  EXPECT_EQ(200, Parse(client.ex.response).status) << client.ex.response;
+  if (gcu_fiber_is_finished(fiber)) {
+    gcu_fiber_destroy(fiber);
+  }
+  /* CONTROL: between requests the same turns do the work. */
+  Rest();
+  EXPECT_EQ(kReady, State(beta_));
+}
+
+TEST_F(Copies, AFailedBatchIsSaidAndTriedAgainAndTheOthersStillDone) {
+  ASSERT_FALSE(HasFatalFailure());
+  uint8_t key[16];
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_storage_key(inst_, id_, strlen(id_), key));
+  auto record = [&](bool put) {
+    GDEFSTOR_Write * w = NULL;
+    ASSERT_EQ(GDEFSTOR_OK,
+        gdefstor_write_begin(site_, (const char *)key, sizeof key, NULL, &w));
+    /* A stored-data version that is no number. */
+    if (put) {
+      ASSERT_EQ(GDEFSTOR_OK,
+          gdefstor_record_put(w, GDEFCORE_SCHEMA_TYPE,
+              strlen(GDEFCORE_SCHEMA_TYPE), "torn", 4,
+              GDEFCORE_SCHEMA_CORE_STAMP, strlen(GDEFCORE_SCHEMA_CORE_STAMP),
+              (const uint8_t *)"x", 1));
+    } else {
+      ASSERT_EQ(GDEFSTOR_OK,
+          gdefstor_record_delete(w, GDEFCORE_SCHEMA_TYPE,
+              strlen(GDEFCORE_SCHEMA_TYPE), "torn", 4, NULL));
+    }
+    ASSERT_EQ(GDEFSTOR_OK, gdefstor_write_commit(w));
+  };
+  record(true);
+  ASSERT_FALSE(HasFatalFailure());
+  int failures = 0;
+  testing::internal::CaptureStdout();
+  int remaining = 1;
+  for (int i = 0; i < 50 && remaining != 0; i++) {
+    const GDEFWEB_Result rc = gdefweb_server_maintain(server_, &remaining);
+    EXPECT_TRUE(rc == GDEFWEB_OK || rc == GDEFWEB_ERR_IO) << rc;
+    failures += rc == GDEFWEB_ERR_IO;
+  }
+  const std::string out = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(0, remaining) << "a failing tenant does not keep the host awake";
+  EXPECT_GT(failures, 0);
+  EXPECT_NE(std::string::npos,
+      out.find("defiant-web maintain tenant=" + std::string(id_) + " error="))
+      << out;
+  EXPECT_EQ(kPending, State(id_));
+  EXPECT_EQ(kReady, State(beta_));
+  record(false);
+  Rest();
+  EXPECT_EQ(kReady, State(id_));
+}
+
 TEST_F(Copies, ATenantInMaintenanceIsPassedOverAndTheOtherStillServed) {
   ASSERT_FALSE(HasFatalFailure());
   UseHost();

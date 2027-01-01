@@ -112,8 +112,12 @@ sort. Such a view, written in code or brought in by a restore, is shown
 read-only with all it says, and a save is refused, so nothing is dropped from
 it. It can still be previewed and deleted.
 
-A preview runs the saved view as the signed-in editor, so it shows that
-person's rows and no one else's, drawn as a page whatever the view gives. It
+A view that no longer runs, because a type or a module it names has changed, is
+said so at the head of its form, and where the form can say all of it, it is
+changed and saved there.
+
+A preview runs the saved view, published or not, as the signed-in editor, so it
+shows that person's rows and no one else's, drawn as a page whatever the view gives. It
 is shown in a sandboxed frame: what a template prints runs and posts nothing
 on the admin page.
 
@@ -127,8 +131,11 @@ as a download and needs the `export` permission. The answers are:
   that name, unpublished, not permitted, a filter on a field they may not
   read), and for a query that does not decode or holds a value longer than 256
   bytes, which is never left out;
-- 422 with the reason where the result is over the site's row budget or more
-  than one run holds.
+- 422 with the reason where the result is over the site's row budget, more
+  than one run holds, or a page its template cannot finish;
+- 422 where a value does not read as its argument's type, naming the argument.
+  A page still has its form, with no row, so the value can be put right. A name
+  that is no argument of the view is ignored.
 
 Nothing is cached: every response is `Cache-Control: no-store`.
 

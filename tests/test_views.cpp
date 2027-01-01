@@ -36,6 +36,8 @@
 #include <ghoti.io/defiant-core/viewdef.h>
 #include <ghoti.io/defiant-storage/value.h>
 
+#include <algorithm>
+
 namespace {
 
 std::string Enc(const std::string & in) {
@@ -54,7 +56,117 @@ std::string Enc(const std::string & in) {
 }
 
 const char kType[] = "site.recipe";
+
+/* An allocator that looks in every block given back for a text that must not
+ * be left there. It keeps each block's size in front of it. */
+struct Looking {
+  const char * text = "";
+  size_t freed = 0;
+  size_t left = 0;
+
+  static void * Malloc(void * self, size_t n) {
+    (void)self;
+    char * p = (char *)malloc(n + 16);
+    if (p == NULL) {
+      return NULL;
+    }
+    memcpy(p, &n, sizeof n);
+    return p + 16;
+  }
+
+  static void * Calloc(void * self, size_t count, size_t size) {
+    if (size != 0 && count > (size_t)-1 / size) {
+      return NULL;
+    }
+    void * p = Malloc(self, count * size);
+    if (p != NULL) {
+      memset(p, 0, count * size);
+    }
+    return p;
+  }
+
+  static void Free(void * self, void * p) {
+    Looking * me = static_cast<Looking *>(self);
+    if (p == NULL) {
+      return;
+    }
+    char * block = (char *)p - 16;
+    size_t n = 0;
+    memcpy(&n, block, sizeof n);
+    me->freed++;
+    me->left += std::string((const char *)p, n).find(me->text) != std::string::npos;
+    free(block);
+  }
+
+  static void * Realloc(void * self, void * p, size_t n) {
+    void * next = Malloc(self, n);
+    if (next != NULL && p != NULL) {
+      size_t had = 0;
+      memcpy(&had, (char *)p - 16, sizeof had);
+      memcpy(next, p, had < n ? had : n);
+      Free(self, p);
+    }
+    return next;
+  }
+};
+
+/* The C library's allocator, which can be told to refuse. What it gives is
+ * freed by whoever shares that allocator, as a key store's caller does. */
+struct Refusing {
+  static bool & fail() {
+    static bool on = false;
+    return on;
+  }
+  static void * Malloc(void *, size_t n) {
+    return fail() ? NULL : malloc(n);
+  }
+  static void * Calloc(void *, size_t count, size_t size) {
+    return fail() ? NULL : calloc(count, size);
+  }
+  static void * Realloc(void *, void * p, size_t n) {
+    return fail() ? NULL : realloc(p, n);
+  }
+  static void Free(void *, void * p) {
+    free(p);
+  }
+};
 const char kHostile[] = "<script>alert(1)</script>\"><img src=x onerror=1>";
+
+#define VIEWS_STR2(x) #x
+#define VIEWS_STR(x) VIEWS_STR2(x)
+
+/* The module `extra`: one named path, from a recipe to the reviews of it. */
+const GDEFCORE_Module_Manifest * ExtraModule(void) {
+  static const char kCore[] = VIEWS_STR(GHOTIIO_DEFCORE_NAME);
+  static GDEFCORE_Module_Manifest m;
+  static GDEFCORE_Module_Hop hop;
+  static GDEFCORE_Module_Path path;
+  memset(&m, 0, sizeof m);
+  memset(&hop, 0, sizeof hop);
+  memset(&path, 0, sizeof path);
+  hop.size = sizeof hop;
+  hop.kind = GDEFCORE_HOP_REVERSE;
+  hop.type = "site.review";
+  hop.type_len = 11;
+  hop.field = "about";
+  hop.field_len = 5;
+  path.size = sizeof path;
+  path.name = "extra.reviews";
+  path.name_len = 13;
+  path.type = kType;
+  path.type_len = strlen(kType);
+  path.hops = &hop;
+  path.nhops = 1;
+  m.size = sizeof m;
+  m.core_token = kCore;
+  m.core_token_len = strlen(kCore);
+  m.name = "extra";
+  m.name_len = 5;
+  m.schema_version = 1;
+  m.paths = &path;
+  m.npaths = 1;
+  return &m;
+}
 
 class ViewsAdmin : public Edge {
  protected:
@@ -717,6 +829,288 @@ TEST_F(ViewsAdmin, WhoMayEditViewsDecidesWhatIsThereAndAnAreaWithoutItSeesNothin
   EXPECT_TRUE(Has(Get("/admin", maker).body, "/admin/views"));
 }
 
+/* The copies the web layer makes of a drawn body are overwritten before their
+ * memory is given back. */
+TEST_F(ViewsAdmin, NoDrawnBodyIsLeftInMemoryTheServerGivesBack) {
+  static Looking looking;
+  static const GDEFWEB_Allocator alloc = {&looking, Looking::Malloc, Looking::Calloc,
+      Looking::Realloc, Looking::Free};
+  const char * sentinel = "SENTINEL-7f3a-body";
+  looking = Looking();
+  looking.text = sentinel;
+  /* A server of our own allocator in place of the fixture's. */
+  gdefweb_server_destroy(server_);
+  server_ = NULL;
+  alloc_ = &alloc;
+  Listen(NULL);
+  Open();
+  Recipe(sentinel);
+  ASSERT_EQ(303, SaveNew(ada_, kRecipes).status);
+  Def file;
+  file.format = GDEFCORE_VIEWDEF_CSV;
+  Save("sheet", file);
+  Permit("Export recipes", "export", NULL, {"admin"});
+  ASSERT_FALSE(HasFatalFailure());
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  const std::string token = TokenOf(edit.body, "preview");
+  /* From here a block that holds the title is one of a drawn body. */
+  looking.freed = looking.left = 0;
+  const Reply page = Get("/v/recipes", ada_);
+  const Reply sheet = Get("/v/sheet", ada_);
+  const Reply preview =
+      PostRaw("/admin/views/recipes", ada_, "token=" + token + "&do=preview");
+  EXPECT_TRUE(Has(page.body, sentinel)) << page.raw;
+  EXPECT_TRUE(Has(sheet.body, sentinel)) << sheet.raw;
+  EXPECT_TRUE(Has(preview.body, sentinel)) << preview.raw;
+  EXPECT_GT(looking.freed, 10u) << "CONTROL: the server's memory went through it";
+  EXPECT_EQ(0u, looking.left);
+  /* The server goes before the allocator is done with. */
+  gdefweb_server_destroy(server_);
+  server_ = NULL;
+}
+
+TEST_F(ViewsAdmin, AValueThatIsNotTheArgumentsKindKeepsTheFormAndSaysWhich) {
+  Open();
+  Recipe("Soup");
+  Def d;
+  d.conditions.push_back("(= field.title $t)");
+  d.args = {{"t", ""}};
+  Save("named", d);
+  ASSERT_FALSE(HasFatalFailure());
+  /* CONTROL: a title is any text, so take the kind from a state time. */
+  Def when = d;
+  when.conditions = {"(>= created $t)"};
+  Save("since", when);
+  ASSERT_FALSE(HasFatalFailure());
+  const Reply bad = Get("/v/since?t=soon", ada_);
+  EXPECT_EQ(422, bad.status) << bad.raw;
+  EXPECT_TRUE(HasHeader(bad, "Content-Type", "text/html; charset=utf-8")) << bad.headers;
+  EXPECT_TRUE(Has(bad.body, "The value given for `t` cannot be used.")) << bad.body;
+  EXPECT_TRUE(Has(bad.body, "name=\"t\" value=\"soon\"")) << bad.body;
+  EXPECT_FALSE(Has(bad.body, "Soup")) << bad.body;
+  /* A name that is no argument is not read. */
+  EXPECT_EQ(200, Get("/v/since?nonsense=soon", ada_).status);
+  /* A file has no form. */
+  when.format = GDEFCORE_VIEWDEF_CSV;
+  Save("sheet", when);
+  Permit("Export recipes", "export", NULL, {"admin"});
+  const Reply file = Get("/v/sheet?t=soon", ada_);
+  EXPECT_EQ(422, file.status) << file.raw;
+  EXPECT_EQ("The value given for `t` cannot be used.\n", file.body);
+  /* The preview says the same. */
+  const Reply preview = Preview("since", ada_, "&p_t=soon");
+  EXPECT_TRUE(Has(preview.body, "The value given for `t` cannot be used.")) << preview.body;
+  EXPECT_TRUE(Has(preview.body, "<iframe")) << preview.body;
+  EXPECT_FALSE(Has(preview.body, "Soup"));
+}
+
+TEST_F(ViewsAdmin, APreviewRunsWhatIsBeingEditedAndADraftIsPublishedBySavingIt) {
+  Open();
+  Recipe("Soup");
+  ASSERT_EQ(303, SaveNew(ada_, kRecipes).status);
+  Unpublish("recipes");
+  EXPECT_EQ(404, Get("/v/recipes", ada_).status);
+  const Reply preview = Preview("recipes", ada_);
+  EXPECT_TRUE(Has(preview.body, "<p>1 rows match; 1 are shown.</p>")) << preview.body;
+  EXPECT_TRUE(Has(preview.body, "Soup")) << preview.body;
+  EXPECT_EQ(404, Get("/v/recipes", ada_).status) << "a preview publishes nothing";
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  const Reply saved = PostRaw("/admin/views/recipes", ada_,
+      "token=" + TokenOf(edit.body, "save") + "&do=save" + kRecipes);
+  ASSERT_EQ(303, saved.status) << saved.body;
+  EXPECT_TRUE(Has(Get("/v/recipes", ada_).body, "Soup"));
+}
+
+TEST_F(ViewsAdmin, AViewThatNoLongerRunsIsRepairedFromTheForm) {
+  Open();
+  UseHost();
+  Recipe("Soup");
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, ExtraModule));
+  GDEFCORE_Catalog * catalog = Catalog();
+  gdefcore_catalog_bind_host(catalog, host_);
+  /* Reviews that name a recipe, which the module's path reaches. */
+  static const char * const targets[] = {"site.recipe"};
+  static const size_t target_lens[] = {11};
+  GDEFCORE_Field review[2] = {Field("title", 0, 0), Field("about", 0, 0)};
+  review[1].type = GDEFSTOR_FIELD_REFERENCE;
+  review[1].targets = targets;
+  review[1].target_lens = target_lens;
+  review[1].target_count = 1;
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_type_define(catalog, "site.review", 11, GDEFCORE_TYPE_CONTENT, review, 2));
+  auto module = [&](bool on) {
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, on ? gdefcore_module_enable(host_, cs, "extra", 5)
+                              : gdefcore_module_disable(host_, cs, "extra", 5));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "extra", 5));
+    gdefcore_changeset_destroy(cs);
+  };
+  module(true);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(303, SaveNew(ada_, "&name=recipes" +
+                                   Form("&col0_field=title&col0_label=Title&col1_field=" +
+                                        Enc("{extra.reviews}.title"))).status);
+  EXPECT_TRUE(Has(Get("/v/recipes", ada_).body, "Soup"));
+  module(false);
+  ASSERT_FALSE(HasFatalFailure());
+  gdefcore_catalog_destroy(catalog);
+  EXPECT_EQ(404, Get("/v/recipes", ada_).status);
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  EXPECT_TRUE(Has(edit.body, "This view does not run: ")) << edit.body;
+  EXPECT_TRUE(Has(edit.body, "value=\"save\"")) << edit.body;
+  EXPECT_FALSE(Has(edit.body, "<fieldset disabled>")) << edit.body;
+  const Reply saved = PostRaw("/admin/views/recipes", ada_,
+      "token=" + TokenOf(edit.body, "save") + "&do=save&name=recipes" +
+          Form("&col0_field=title&col0_label=Title"));
+  ASSERT_EQ(303, saved.status) << saved.body;
+  EXPECT_TRUE(Has(Get("/v/recipes", ada_).body, "Soup"));
+  EXPECT_FALSE(Has(Get("/admin/views/recipes", ada_).body, "This view does not run"));
+}
+
+TEST_F(ViewsAdmin, PublishedOffDescendingAndASecondSortAreSavedFromTheForm) {
+  Open();
+  Recipe("apple", "z");
+  Recipe("berry", "y");
+  Recipe("cherry", "y");
+  auto order = [&](const std::string & body) {
+    std::vector<std::pair<size_t, char>> at;
+    for (const char * title : {"apple", "berry", "cherry", "draft"}) {
+      const size_t where = body.find(std::string("<td>") + title);
+      if (where != std::string::npos) {
+        at.push_back({where, title[0]});
+      }
+    }
+    std::sort(at.begin(), at.end());
+    std::string out;
+    for (const auto & one : at) {
+      out += one.second;
+    }
+    return out;
+  };
+  /* A recipe never published. */
+  {
+    const Reply list = Get("/admin/content/site.recipe", ada_);
+    const Reply made = PostRaw("/admin/content/site.recipe", ada_,
+        "token=" + TokenOf(list.body, "new") + "&do=new");
+    const std::string path = HeaderValue(made, "Location");
+    const Reply form = Get(path.c_str(), ada_);
+    ASSERT_EQ(303, PostRaw(path.c_str(), ada_, "token=" + TokenOf(form.body, "save") +
+        "&do=save&title=draft&course=y&notes=").status);
+  }
+  const std::string columns = "&type=site.recipe&format=page&limit=25&col0_field=title";
+  ASSERT_EQ(303, SaveNew(ada_, "&name=first&published=1" + columns +
+                                   "&sort=title&desc=1").status);
+  EXPECT_EQ("cba", order(Get("/v/first", ada_).body));
+  ASSERT_EQ(303, SaveNew(ada_, "&name=second&published=1" + columns +
+                                   "&sort=course&sort2=title&desc2=1").status);
+  EXPECT_EQ("cba", order(Get("/v/second", ada_).body));
+  ASSERT_EQ(303, SaveNew(ada_, "&name=both&published=1" + columns +
+                                   "&sort=course&desc=1&sort2=title").status);
+  EXPECT_EQ("abc", order(Get("/v/both", ada_).body));
+  ASSERT_EQ(303, SaveNew(ada_, "&name=all" + columns + "&sort=title&desc=1").status);
+  EXPECT_EQ("dcba", order(Get("/v/all", ada_).body));
+  /* The form comes back as it was posted, and saving it again changes nothing. */
+  const std::string before = Stored("all");
+  const Reply edit = Get("/admin/views/all", ada_);
+  EXPECT_FALSE(Has(edit.body, "name=\"published\" checked")) << edit.body;
+  EXPECT_TRUE(Has(edit.body, "name=\"desc\" checked")) << edit.body;
+  ASSERT_EQ(303, PostRaw("/admin/views/all", ada_, "token=" + TokenOf(edit.body, "save") +
+      "&do=save&name=all" + columns + "&sort=title&desc=1").status);
+  EXPECT_EQ(before, Stored("all"));
+  EXPECT_TRUE(Has(Get("/admin/views/second", ada_).body, "name=\"desc2\" checked"));
+}
+
+TEST_F(ViewsAdmin, AViewWidgetThatIsLeftOutIsLogged) {
+  Open();
+  Recipe("Soup");
+  Recipe("Stew");
+  ASSERT_EQ(303, SaveNew(ada_, kRecipes).status);
+  GDEFCORE_Catalog * catalog = Catalog();
+  char ** ids = NULL;
+  size_t n = 0;
+  std::string front;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_ids(catalog, "core.display", 12, &ids, &n));
+  for (size_t i = 0; i < n && front.empty(); i++) {
+    char ** t = NULL;
+    size_t * l = NULL;
+    size_t c = 0;
+    if (gdefcore_entity_values(catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i],
+            strlen(ids[i]), "en", 2, "name", 4, &t, &l, &c) == GDEFCORE_OK) {
+      if (c > 0 && std::string(t[0], l[0]) == "front") {
+        front = ids[i];
+      }
+      gdefcore_values_free(catalog, t, l, c);
+    }
+  }
+  gdefcore_ids_free(catalog, ids, n);
+  ASSERT_FALSE(front.empty());
+  const char * panes[2] = {"main sitename", "side view recipes"};
+  size_t lens[2] = {strlen(panes[0]), strlen(panes[1])};
+  GDEFCORE_Value v;
+  memset(&v, 0, sizeof v);
+  v.size = sizeof v;
+  v.field = "panes";
+  v.field_len = 5;
+  v.texts = panes;
+  v.text_lens = lens;
+  v.count = 2;
+  GDEFCORE_Changeset * cs = NULL;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, front.data(), front.size(), "en", 2, &v, 1));
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.display", 12));
+  gdefcore_changeset_destroy(cs);
+  gdefcore_catalog_destroy(catalog);
+  testing::internal::CaptureStdout();
+  const Reply drawn = Get("/", ada_);
+  std::string out = testing::internal::GetCapturedStdout();
+  EXPECT_TRUE(Has(drawn.body, "Soup")) << "CONTROL: " << drawn.raw;
+  EXPECT_FALSE(Has(out, "defiant-web view ")) << out;
+  Budget("1");
+  testing::internal::CaptureStdout();
+  const Reply left = Get("/", ada_);
+  out = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(200, left.status) << left.raw;
+  EXPECT_FALSE(Has(left.body, "Soup"));
+  EXPECT_TRUE(Has(out, ("defiant-web view tenant=" + std::string(id_) +
+                           " refused=recipes\n").c_str()))
+      << out;
+}
+
+/* A site whose subject keys do not open is served to nobody, and the operator
+ * is told why. */
+TEST_F(ViewsAdmin, SubjectKeysThatDoNotOpenCloseTheSiteAndAreLogged) {
+  Site(id_);
+  EXPECT_EQ(200, Get("/", std::string()).status) << "CONTROL: its keys open";
+  /* The installation started again over a key store that can be made to fail,
+   * as one that cannot be read would. */
+  static const GDEFWEB_Allocator alloc = {NULL, Refusing::Malloc, Refusing::Calloc,
+      Refusing::Realloc, Refusing::Free};
+  gdefweb_server_destroy(server_);
+  server_ = NULL;
+  gdefcore_inst_destroy(inst_);
+  inst_ = NULL;
+  gdefstor_keystore_destroy(keys_);
+  keys_ = NULL;
+  static GDEFSTOR_KeyCipher cipher;
+  gdefcore_subject_cipher(&cipher);
+  ASSERT_EQ(GDEFSMEMORY_OK, gdefsmemory_keystore_create(&alloc, &cipher, &keys_));
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_inst_open_keys(registry_, site_, keys_, root_, sizeof root_, "",
+          0, NULL, &inst_));
+  Listen(NULL);
+  Refusing::fail() = true;
+  testing::internal::CaptureStdout();
+  const Reply reply = Get("/", std::string());
+  const std::string out = testing::internal::GetCapturedStdout();
+  Refusing::fail() = false;
+  EXPECT_EQ(500, reply.status) << reply.raw;
+  EXPECT_TRUE(Has(out, ("defiant-web subjects tenant=" + std::string(id_) +
+                           " error=").c_str()))
+      << out;
+  EXPECT_EQ(200, Get("/", std::string()).status) << "it is tried again";
+}
+
 TEST_F(ViewsAdmin, AHostileValueIsInertInThePageThePreviewTheListAndTheFormats) {
   Open();
   Recipe(kHostile, kHostile);
@@ -879,12 +1273,11 @@ TEST_F(ViewsAdmin, EveryReasonAViewIsNotThereIsOneAnswer) {
     EXPECT_EQ(404, r.status) << path;
     EXPECT_EQ(missing.raw, r.raw) << path;
   }
-  /* Unpublished is not there for the editor's page or preview either. */
+  /* Unpublished is not there for the editor either, and the preview still runs
+   * what the form edits. */
   EXPECT_EQ(404, Get("/v/down", ada_).status);
   Reply prev = Preview("down", ada_);
-  EXPECT_FALSE(Has(prev.body, "<iframe")) << prev.body;
-  EXPECT_FALSE(Has(prev.body, "Soup")) << prev.body;
-  EXPECT_TRUE(Has(prev.body, "The saved view shows you nothing.")) << prev.body;
+  EXPECT_TRUE(Has(prev.body, "Soup")) << prev.body;
 }
 
 TEST_F(ViewsAdmin, AViewOverItsBudgetIsRefusedWithItsReasonAndOnlyToOneWhoMayRunIt) {

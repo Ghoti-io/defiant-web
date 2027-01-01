@@ -1119,6 +1119,8 @@ static int reply_full(GDEFWEB_Server * server, GCU_Socket * sock, int status,
     const struct Extra * extra) {
   GHTTP_Response * response = NULL;
   GHTTP_Buffer * buffer = NULL;
+  /* The buffer holds the whole body, so what it leaves is overwritten. */
+  GDEFWEB_Allocator wiping = gcu_allocator_wiping_over(server->alloc);
   GHTTP_Headers * headers;
   char length[32];
   const void * bytes;
@@ -1176,7 +1178,7 @@ static int reply_full(GDEFWEB_Server * server, GCU_Socket * sock, int status,
       }
     }
   }
-  if (ghttp_buffer_create(NULL, &buffer) != GHTTP_OK ||
+  if (ghttp_buffer_create(&wiping, &buffer) != GHTTP_OK ||
       ghttp_write_response_head(buffer, response) != GHTTP_OK ||
       ghttp_buffer_append(buffer, body, body_len) != GHTTP_OK) {
     goto done;
@@ -1859,9 +1861,48 @@ static void switch_language(GDEFWEB_Server * server, GCU_Socket * sock,
   gdefcore_text_free(catalog, location);
 }
 
+/* The view widgets a page left out, which nothing on the page says: one line
+ * for each kind, naming the views. A name is a layout's data, so what could not
+ * be a view's name is not written as it is. */
+static void log_view_notes(const char * tenant,
+    const GDEFCORE_Request * request) {
+  static const char * const kNotes[][2] = {
+      {"defiant.view.refused", "refused"},
+      {"defiant.view.failed", "failed"}};
+  size_t k;
+  if (request == NULL) {
+    return;
+  }
+  for (k = 0; k < sizeof kNotes / sizeof kNotes[0]; k++) {
+    char shown[512];
+    size_t n = 0;
+    size_t i;
+    const char * views = gdefcore_request_note(request, kNotes[k][0],
+        strlen(kNotes[k][0]), &n);
+    if (views == NULL || n == 0) {
+      continue;
+    }
+    for (i = 0; i < n && i + 1 < sizeof shown; i++) {
+      const char c = views[i];
+      shown[i] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                         (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                         c == ','
+                     ? c
+                     : '?';
+    }
+    shown[i] = '\0';
+    fprintf(stdout, "defiant-web view tenant=%s %s=%s\n", tenant, kNotes[k][1],
+        shown);
+    fflush(stdout);
+  }
+}
+
 static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     const GCU_Socket_Address * peer) {
   struct InReq in;
+  /* For the bodies the pages draw: what a person may read is not left in memory
+   * that is given back. */
+  GDEFWEB_Allocator wiping = gcu_allocator_wiping_over(server->alloc);
   char peer_addr[80];
   char client[160];
   char forwarded[160];
@@ -1890,6 +1931,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
   char session_value[1024];
   char set_line[1200];
   session_value[0] = '\0';
+  id[0] = '\0';
   struct Extra lang;
   struct SwitchToken signer;
   GDEFCORE_Language_Input input;
@@ -2012,8 +2054,14 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
      * it and a subject can be made. Only after the status check: opening them
      * writes to the tenant's store. */
     GDEFCORE_Subjects * subjects = NULL;
-    if (gdefcore_inst_tenant_subjects(server->inst, id, strlen(id),
-            &subjects) != GDEFCORE_OK) {
+    const GDEFCORE_Result opened = gdefcore_inst_tenant_subjects(server->inst,
+        id, strlen(id), &subjects);
+    if (opened != GDEFCORE_OK) {
+      /* Closed, not served without them: an erasure that has not been replayed
+       * could otherwise be undone by a restore. */
+      fprintf(stdout, "defiant-web subjects tenant=%s error=%d\n", id,
+          (int)opened);
+      fflush(stdout);
       reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL,
           in.method, in.path, client);
       goto out;
@@ -2340,7 +2388,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     memset(&pub, 0, sizeof pub);
     (void)gdefweb_admin_authenticated(catalog, request, keyring, server->root,
         sizeof server->root, session_value);
-    if (gdefweb_files_public(server->alloc, catalog, request, in.path, &page) != 0) {
+    if (gdefweb_files_public(&wiping, catalog, request, in.path, &page) != 0) {
       reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL, in.method, in.path,
           client);
     } else {
@@ -2350,7 +2398,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       reply_full(server, sock, page.status, page.reason, page.body, page.len, NULL, page.type,
           in.method, in.path, client, NULL, &pub);
     }
-    gcu_allocator_free(server->alloc, page.body);
+    gcu_allocator_free(&wiping, page.body);
     goto out;
   }
   if (span_eq(in.method, strlen(in.method), "GET") && gdefweb_views_public_path(route)) {
@@ -2361,7 +2409,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
     memset(&page, 0, sizeof page);
     (void)gdefweb_admin_authenticated(catalog, request, keyring, server->root,
         sizeof server->root, session_value);
-    if (gdefweb_views_public(server->alloc, catalog, request, route, in.query, &page) != 0) {
+    if (gdefweb_views_public(&wiping, catalog, request, route, in.query, &page) != 0) {
       reply(server, sock, 500, "Internal Server Error", "", 0, NULL, NULL, in.method, in.path,
           client);
     } else {
@@ -2372,7 +2420,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       reply_full(server, sock, page.status, page.reason, page.body, page.len, NULL, page.type,
           in.method, in.path, client, NULL, &pub);
     }
-    gcu_allocator_free(server->alloc, page.body);
+    gcu_allocator_free(&wiping, page.body);
     goto out;
   }
   if (gdefweb_admin_path(in.path) &&
@@ -2380,7 +2428,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
           sizeof server->root, session_value)) {
     struct GDEFWEB_Admin_Reply page;
     memset(&page, 0, sizeof page);
-    if (gdefweb_admin_serve(server->alloc, catalog, request, keyring,
+    if (gdefweb_admin_serve(&wiping, catalog, request, keyring,
             server->root, sizeof server->root, in.method, in.path, session_value,
             in.body, in.body_len, in.ctype, &page, host_ours,
             &(struct HostOurs){server, catalog}) != 0) {
@@ -2396,7 +2444,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       reply_ex(server, sock, page.status, page.reason, page.body, page.len, NULL,
           page.type, in.method, in.path, client, page.location);
     }
-    gcu_allocator_free(server->alloc, page.body);
+    gcu_allocator_free(&wiping, page.body);
     goto out;
   }
   if (span_eq(in.method, strlen(in.method), "GET")) {
@@ -2462,6 +2510,9 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
             in.method, in.path, client);
       }
     }
+    if (bytes != NULL) {
+      wipe(bytes, bytes_n);
+    }
     gdefcore_text_free(catalog, bytes);
     goto out;
   }
@@ -2469,6 +2520,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
       client);
 out:
   wipe(session_value, sizeof session_value);
+  log_view_notes(id, request);
   gdefcore_request_destroy(request);
   gdefcore_catalog_destroy(catalog);
   gdefcore_inst_text_free(server->inst, placement);
@@ -2518,6 +2570,12 @@ GDEFWEB_Result gdefweb_server_maintain(GDEFWEB_Server * server,
   }
   *out_remaining = 0;
   if (server->inst == NULL) {
+    return GDEFWEB_OK;
+  }
+  /* A request waiting on its socket holds its catalog and the tenant's store as
+   * it left them. Its turn is not interrupted; the work is done after it. */
+  if (server->serving) {
+    *out_remaining = 1;
     return GDEFWEB_OK;
   }
   rc = gdefcore_inst_tenants(server->inst, &ids, &count);

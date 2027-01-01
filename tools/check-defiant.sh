@@ -44,6 +44,14 @@ start "$W/a.log" DEFIANT_DATA="$W/data" DEFIANT_SECRET="$SECRET" \
 grep -q "created the first admin" "$W/a.log" || fail "first admin not reported"
 [ "$(login ada first-pass-1)" = "303 http://127.0.0.1:$PORT/admin" ] || fail "first login: $(login ada first-pass-1)"
 curl -s "http://127.0.0.1:$PORT/" | grep -q 'class="main"' || fail "front page not served"
+# The program gives the server its maintenance turns, and counts them.
+counted=
+for _ in $(seq 50); do
+  kill -USR1 "$PID" 2>/dev/null
+  sleep 0.1
+  grep -q 'maintained=[1-9]' "$W/a.log" && counted=1 && break
+done
+[ -n "$counted" ] || fail "maintenance never ran"
 stop || fail "stop after the first start did not exit 0"
 
 # Second start: the same data, no admin variables, no second admin.

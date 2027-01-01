@@ -1054,6 +1054,10 @@ check-defiant: $(APP_DIR)/defiant$(EXE_EXTENSION) ## The defiant program starts,
 	@sed 's/gdefcore_admin_seed(catalog) != GDEFCORE_OK/0/' app/defiant.c > $(APP_DIR)/defiant-noseed.c
 	@$(CC) $(CFLAGS) $(INCLUDE) -o $(APP_DIR)/defiant-noseed$(EXE_EXTENSION) $(APP_DIR)/defiant-noseed.c $(LDFLAGS) $(MEMLIBRARY) $(MEM_LIBS) $(SQLITE_LIBS) $(DEP_LIBS)
 	@if LD_LIBRARY_PATH="$(TEST_LD_PATH)" tools/check-defiant.sh "$(APP_DIR)/defiant-noseed$(EXE_EXTENSION)" 2>&1 | grep -q 'FAIL: first login'; then echo "check-defiant: the program that grants the first administrator nothing turned the gate red at the first login"; else echo "check-defiant: a program that never seeds the first administrator passed the gate" >&2; exit 1; fi
+	@# Maintenance: a program that never gives the server its turn turns it red.
+	@sed 's/gdefweb_server_maintain(server, &remaining)/GDEFWEB_ERR_IO/' app/defiant.c > $(APP_DIR)/defiant-nomaintain.c
+	@$(CC) $(CFLAGS) $(INCLUDE) -o $(APP_DIR)/defiant-nomaintain$(EXE_EXTENSION) $(APP_DIR)/defiant-nomaintain.c $(LDFLAGS) $(MEMLIBRARY) $(MEM_LIBS) $(SQLITE_LIBS) $(DEP_LIBS)
+	@if LD_LIBRARY_PATH="$(TEST_LD_PATH)" tools/check-defiant.sh "$(APP_DIR)/defiant-nomaintain$(EXE_EXTENSION)" 2>&1 | grep -q 'FAIL: maintenance never ran'; then echo "check-defiant: the program that never runs maintenance turned the gate red"; else echo "check-defiant: a program that never runs maintenance passed the gate" >&2; exit 1; fi
 	@# The control: a program that starts nothing must turn the gate red.
 	@if tools/check-defiant.sh /bin/true >/dev/null 2>&1; then echo "check-defiant: the planted program passed the gate" >&2; exit 1; else echo "check-defiant: the planted program turned the gate red"; fi
 

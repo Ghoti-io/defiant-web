@@ -482,6 +482,8 @@ class Edge : public ::testing::Test {
     Restore("DEFIANT_SITE_HOSTS", saved_site_hosts_, had_site_hosts_);
   }
 
+  const GDEFWEB_Allocator * alloc_ = NULL; /* what the server is created with */
+
   void Listen(const char * proxies) {
     ListenWith(proxies, NULL);
   }
@@ -521,7 +523,8 @@ class Edge : public ::testing::Test {
         ? "session"
         : "__Host-session";
     ASSERT_EQ(GDEFCORE_OK, gdefcore_inst_config_load(NULL, &config));
-    ASSERT_EQ(GDEFWEB_OK, gdefweb_server_create(config, options, NULL, &server_));
+    ASSERT_EQ(GDEFWEB_OK,
+        gdefweb_server_create(config, options, alloc_, &server_));
     gdefcore_inst_config_destroy(config);
     ASSERT_EQ(GDEFWEB_OK,
         gdefweb_server_set_inst(server_, inst_, root_, sizeof root_));

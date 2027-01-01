@@ -59,8 +59,8 @@ plant route-check-skipped $V testViews "$T_WHO" \
 # What the template drew is put on the admin page as its own markup.
 PLANT_NEED_TEXT='escaped in the frame'
 plant preview-not-escaped $V testViews "$T_HOSTILE" \
-  '             page_esc(page, run.body, run.body_len) != 0 ||' \
-  '             page_add(page, run.body, run.body_len) != 0 ||'
+  '                 page_esc(page, run->body, run->body_len) != 0 ||' \
+  '                 page_add(page, run->body, run->body_len) != 0 ||'
 
 # The preview's frame lets what it holds act.
 PLANT_NEED_TEXT='iframe class'
@@ -71,8 +71,8 @@ plant preview-not-sandboxed $V testViews "$T_HOSTILE" \
 # The preview runs as the system, not as the editor.
 PLANT_NEED_TEXT='0 rows match'
 plant preview-as-the-system $V testViews "$T_AS" \
-  '  rc = gdefcore_viewrun(c->catalog, c->request, def->name, def->name_len, &options, &run);' \
-  '  rc = gdefcore_viewrun(c->catalog, NULL, def->name, def->name_len, &options, &run);'
+  '  rc = gdefcore_viewrun_def(c->catalog, c->request, def, &options, &run);' \
+  '  rc = gdefcore_viewrun_def(c->catalog, NULL, def, &options, &run);'
 
 # The preview writes the view's file, which takes an export grant.
 PLANT_NEED_TEXT='=1+1'
@@ -197,12 +197,12 @@ plant subjects-not-bound src/server.c testViews "$T_PERSONAL" \
 # A request's catalog is given another tenant's subject keys.
 PLANT_NEED_TEXT='Has(shown.body'
 plant another-tenants-subjects src/server.c testViews "$T_PERSONAL" \
-  '    GDEFCORE_Subjects * subjects = NULL;
-    if (gdefcore_inst_tenant_subjects(server->inst, id, strlen(id),' \
-  '    GDEFCORE_Subjects * subjects = NULL;
-    char whose[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+  '    const GDEFCORE_Result opened = gdefcore_inst_tenant_subjects(server->inst,
+        id, strlen(id), &subjects);' \
+  '    char whose[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
     (void)gdefcore_inst_default(server->inst, whose);
-    if (gdefcore_inst_tenant_subjects(server->inst, whose, strlen(whose),'
+    const GDEFCORE_Result opened = gdefcore_inst_tenant_subjects(server->inst,
+        whose, strlen(whose), &subjects);'
 
 # The host never runs the copy build.
 PLANT_NEED_TEXT='kReady'
@@ -227,5 +227,37 @@ PLANT_NEED_TEXT='kReady'
 plant round-robin-stuck src/server.c testLanguage "$T_COPIES" \
   '    server->maintain_next = at + 1;' \
   '    server->maintain_next = at;'
+
+# The preview runs the published revision, not what the form edits.
+PLANT_NEED_TEXT='rows match'
+plant preview-of-the-published $V testViews \
+  'ViewsAdmin.APreviewRunsWhatIsBeingEditedAndADraftIsPublishedBySavingIt' \
+  '  rc = gdefcore_viewrun_def(c->catalog, c->request, def, &options, &run);' \
+  '  rc = gdefcore_viewrun(c->catalog, c->request, def->name, def->name_len, &options, &run);'
+
+# A view that no longer resolves cannot be changed here.
+PLANT_NEED_TEXT='fieldset disabled'
+plant broken-view-read-only $V testViews \
+  'ViewsAdmin.AViewThatNoLongerRunsIsRepairedFromTheForm' \
+  '    return gdefcore_viewdef_same(def, &b.def);' \
+  '    return 0;'
+
+# The copies of a drawn body are given back as they are.
+PLANT_NEED_TEXT='looking.left'
+plant bodies-not-wiped src/server.c testViews \
+  'ViewsAdmin.NoDrawnBodyIsLeftInMemoryTheServerGivesBack' \
+  '  GDEFWEB_Allocator wiping = gcu_allocator_wiping_over(server->alloc);
+  char peer_addr[80];' \
+  '  GDEFWEB_Allocator wiping = *server->alloc;
+  char peer_addr[80];'
+
+# Maintenance runs in the middle of a request.
+PLANT_NEED_TEXT='kPending'
+plant maintenance-while-serving src/server.c testLanguage \
+  'Copies.NoWorkIsDoneWhileARequestIsWaiting' \
+  '  if (server->serving) {
+    *out_remaining = 1;' \
+  '  if (server->serving && server->inst == NULL) {
+    *out_remaining = 1;'
 
 plant_finish

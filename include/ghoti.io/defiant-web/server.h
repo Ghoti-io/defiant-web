@@ -199,6 +199,9 @@ GDEFWEB_API GDEFWEB_Result gdefweb_server_accept_one(GDEFWEB_Server * server);
  * no timer, so the program calls it: the `defiant` program does so once a
  * second while @p out_remaining is nonzero and once a minute otherwise.
  *
+ * While a request is waiting on its socket (gdefweb_server_serving()) the call
+ * does nothing, sets @p out_remaining nonzero and returns ::GDEFWEB_OK.
+ *
  * @param out_remaining Nonzero until a whole round of the tenants has found
  *   nothing to do. The call that ends such a round sets it to 0, and the next
  *   call starts a new round. With no installation attached it is 0.

@@ -37,8 +37,9 @@ The data directory holds three directories: `registry` (the installation),
 after five seconds if that request is still running.
 
 Where the platform has `SIGUSR1`, the program answers it with one line on
-standard error, `defiant: stats compiled=N rendered=M`: the template bodies it
-has compiled and the ones it has run since it started. A stored template is read
+standard error, `defiant: stats compiled=N rendered=M maintained=K`: the
+template bodies it has compiled and the ones it has run since it started, and
+the maintenance turns (below) that succeeded. A stored template is read
 and compiled each time a page is drawn, so an edit shows on the very next
 request and nothing is built ahead; the two counts move together, and a program
 that compiled ahead of its requests would show the first ahead of the second.
@@ -53,6 +54,9 @@ logged to standard output as `defiant-web maintain ...` and tried again on the
 site's next turn. Reads give the same answers whether a copy is built yet or
 not.
 
+A turn that falls while a request is waiting on its socket does nothing, and
+comes round again: the work never runs in the middle of a request.
+
 A program built on the server calls `gdefweb_server_maintain()` itself.
 
 A copy build on PostgreSQL can make a user's save fail with a serialization
@@ -65,6 +69,17 @@ Each site's subject keys are in the key store, the `keys` directory of
 `DEFIANT_DATA` (in memory without it). The server gives a request its own
 site's keys and no other's, so a person who may read a personal field sees it,
 and a person's erasure removes it. Back up the key store apart from the data.
+
+## What is logged beside the requests
+
+- `defiant-web subjects tenant=<id> error=<n>`: a site's subject keys could not
+  be opened, and every request to that site answers 500 until they can. The
+  server does not serve a site without them, since an erasure recorded after a
+  snapshot may not yet have been applied again to what was restored. It tries
+  again on the next request.
+- `defiant-web view tenant=<id> refused=<names>` and `failed=<names>`: a page
+  was drawn without the view widgets named, because a view was over a budget or
+  a limit, or failed. The page says nothing of it.
 
 ## Which site answers
 

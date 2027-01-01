@@ -40,9 +40,9 @@
  *
  * SIGINT and SIGTERM stop the program once the request being served is done.
  * Where the platform has SIGUSR1, it makes the program write one line to
- * standard error, `defiant: stats compiled=N rendered=M`: how many template
- * bodies it has compiled and how many it has run since it started. They move
- * together, a request at a time; a program that compiled ahead of its requests
+ * standard error, `defiant: stats compiled=N rendered=M maintained=K`: how many
+ * template bodies it has compiled and how many it has run since it started, and
+ * how many maintenance turns succeeded. The first two move together, a request at a time; a program that compiled ahead of its requests
  * would show the first ahead of the second.
  */
 
@@ -256,6 +256,7 @@ int main(void) {
   int status = 2;
   int failures = 0;
   time_t stop_at = 0;
+  unsigned long long maintained = 0;
   time_t maintain_at = 0;
 
   if (gdefcore_inst_config_load(NULL, &config) != GDEFCORE_OK) {
@@ -377,9 +378,10 @@ int main(void) {
   for (;;) {
     if (g_stats) {
       g_stats = 0;
-      fprintf(stderr, "defiant: stats compiled=%llu rendered=%llu\n",
+      fprintf(stderr,
+          "defiant: stats compiled=%llu rendered=%llu maintained=%llu\n",
           (unsigned long long)gdefcore_render_compile_count(),
-          (unsigned long long)gdefcore_render_run_count());
+          (unsigned long long)gdefcore_render_run_count(), maintained);
       fflush(stderr);
     }
     if (g_stop) {
@@ -399,7 +401,9 @@ int main(void) {
       if (now_seconds() >= maintain_at) {
         int remaining = 0;
         /* A failure is logged by the server and tried again later. */
-        (void)gdefweb_server_maintain(server, &remaining);
+        if (gdefweb_server_maintain(server, &remaining) == GDEFWEB_OK) {
+          maintained++;
+        }
         maintain_at = now_seconds() +
             (remaining ? kMaintainBusy : kMaintainIdle);
       }

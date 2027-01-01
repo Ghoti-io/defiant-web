@@ -62,7 +62,9 @@ int gdefweb_views_public_path(const char * path);
  * site's page around what the view's template drew, or a CSV or JSON file as
  * the view says. @p query is the raw query string (arguments, `sort`, `page`).
  * A view that is not there for this reader answers 404, whatever the reason;
- * one over a budget or a limit answers 422 with the reason. Returns 0 with
+ * one over a budget or a limit answers 422 with the reason, and so does an
+ * argument value that does not read, with the view's form where it is a page.
+ * Returns 0 with
  * @p out filled (the body is the caller's to free), or -1 for an error that is
  * not the visitor's.
  */
