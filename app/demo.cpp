@@ -167,6 +167,15 @@ struct Reply {
   std::string body;
 };
 
+/* A path that is no page. */
+const char * const kNoPage = "/no-such-page";
+
+/* Whether @p r is the answer to a path that is no page, which is all that a
+ * session that has ended may be told of an admin page. */
+bool AnsweredAsNoPage(const Reply & r, const Reply & no_page) {
+  return r.status == 404 && no_page.status == 404 && r.body == no_page.body;
+}
+
 std::vector<std::string> HeaderAll(const Reply & r, const std::string & name) {
   std::vector<std::string> out;
   std::string needle = name + ":";
@@ -771,7 +780,8 @@ int Web2(uint16_t port, const std::string & scratch) {
   /* A day has passed: yesterday's session no longer opens the admin. */
   std::string old_cookie = ReadFile(scratch + "/cookie");
   Reply gone = c.Send("GET", host, "/admin/undo", old_cookie, std::string());
-  Need(!Has(gone.body, "Undo") && gone.body.empty(),
+  Reply nowhere = c.Send("GET", host, kNoPage, std::string(), std::string());
+  Need(AnsweredAsNoPage(gone, nowhere),
       "yesterday's session still opens the admin a day later");
   std::string cookie = Login(c, host);
   Reply page = c.Send("GET", host, "/admin/undo", cookie, std::string());
@@ -798,7 +808,9 @@ int Web3(uint16_t port, const std::string &) {
       "the second tenant does not serve its own front page");
   Need(!Has(theirs.body, kPostTitle), "the second tenant sees the first one's post");
   Reply admin_there = c.Send("GET", other, "/admin", cookie, std::string());
-  Need(admin_there.body.empty(), "a session from tenant A opens tenant B");
+  Reply nowhere = c.Send("GET", other, kNoPage, std::string(), std::string());
+  Need(AnsweredAsNoPage(admin_there, nowhere),
+      "a session from tenant A opens tenant B");
   Reply login_there = c.Send("POST", other, "/login", std::string(),
       std::string("username=") + kAdminUser + "&password=" + kAdminPass);
   Need(login_there.status == 401 && HeaderAll(login_there, "Set-Cookie").empty(),
@@ -1140,7 +1152,10 @@ int FlowStage(uint16_t port, long pid, const std::string & log) {
     if (r.status != 303) {
       return r;
     }
-    return f.Do("GET", Header(r, "Location"), cookie, std::string(), ok);
+    /* As a browser follows it: the fragment names a place in the page and is
+     * not sent. */
+    const std::string to = Header(r, "Location");
+    return f.Do("GET", to.substr(0, to.find('#')), cookie, std::string(), ok);
   };
   /* What the site shows now, read by two requests of the editor's own. */
   auto look = [&](const std::string & editor) {
@@ -1327,7 +1342,9 @@ int FlowStage(uint16_t port, long pid, const std::string & log) {
     Need(!Has(out.body, "still signed in") && !Has(out.body, "Still signed in"),
         "signing out reached the page that says the session is still active");
     Reply gone = f.Do("GET", "/admin", cookie, std::string(), {200, 404});
-    Need(gone.body.empty(), "a signed-out session still opens the admin");
+    Reply nowhere = f.Do("GET", kNoPage, std::string(), std::string(), {404});
+    Need(AnsweredAsNoPage(gone, nowhere),
+        "a signed-out session still opens the admin");
   }
   Ok(13, "sign out: the sign-in page, never the failed sign-out page, and the session is over");
   return 0;

@@ -43,13 +43,19 @@ start() { # start <skew seconds>
   DEMO_CLOCK_SKEW=$1 LD_PRELOAD="$W/democlock.so" "$DEFIANT" >/dev/null 2>"$W/log" &
   PID=$!
   PORT=
-  for _ in $(seq 100); do
+  # A first start hashes a password and seeds the site, so on a loaded host it
+  # takes a while; a program that has exited ends the wait at once.
+  local state="no port after 60 s"
+  for _ in $(seq 600); do
     PORT=$(sed -n 's/.*listening on port \([0-9]*\).*/\1/p' "$W/log")
     [ -n "$PORT" ] && return 0
-    kill -0 "$PID" 2>/dev/null || break
+    if ! kill -0 "$PID" 2>/dev/null; then
+      wait "$PID"; state="it exited $?"; PID=
+      break
+    fi
     sleep 0.1
   done
-  echo "demo: the program did not start: $(tail -1 "$W/log")" >&2
+  echo "demo: the program did not start ($state): $(tail -1 "$W/log")" >&2
   return 1
 }
 stop() { kill -INT "$PID"; wait "$PID"; local rc=$?; PID=; return $rc; }

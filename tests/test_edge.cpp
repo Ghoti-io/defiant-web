@@ -913,6 +913,17 @@ TEST_F(Edge, SigningOutWithoutALiveSessionStillClearsTheCookie) {
     /* Nothing of anyone else was touched. */
     EXPECT_TRUE(SessionLive(id, kept)) << "DEAD: " << c.label << " ended another sign-in";
   }
+  /* Nor does a dead cookie open an admin page: it is answered as a path that is
+   * no page is. CONTROL: the live one opens it. */
+  Reply nowhere = Get("/no-such-page", std::string());
+  ASSERT_EQ(404, nowhere.status);
+  EXPECT_EQ(200, Get("/admin/undo", kept).status);
+  for (const Dead & c : cases) {
+    SCOPED_TRACE(c.label);
+    Reply admin = Get("/admin/undo", c.cookie);
+    EXPECT_EQ(404, admin.status) << "DEAD: " << c.label;
+    EXPECT_EQ(nowhere.body, admin.body) << "DEAD: " << c.label;
+  }
   /* The Origin still decides first: a foreign one, or none, is refused and sets
    * nothing, for a dead cookie as for a live one. */
   for (const Dead & c : cases) {
