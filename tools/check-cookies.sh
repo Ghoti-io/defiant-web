@@ -124,7 +124,7 @@ PLANT_NEED_TEXT='LOGOUT:'
 plant logout-takes-any-forms-token src/admin.c testEdge $LOGOUT \
   '      form_len == strlen(purpose) &&
       memcmp(form_id, purpose, form_len) == 0) {' \
-  '      form_len > 0) {'
+  '      form_len > 0 && purpose[0] != 0) {'
 
 # /logout does not open the token against the session.
 PLANT_NEED_TEXT='LOGOUT:'

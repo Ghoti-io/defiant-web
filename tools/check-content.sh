@@ -142,10 +142,10 @@ plant references-offered-unfiltered src/content.c testContent ContentFields.ACus
       GDEFCORE_OK) {'
 
 # An id of a type the field does not name is accepted.
-PLANT_NEED_TEXT='typed.status'
+PLANT_NEED_TEXT='must be the id of one'
 plant reference-of-any-type-accepted src/content.c testContent ContentFields.AReferenceOffersAndAcceptsOnlyItsTargetTypes \
   '        ok = list_names(list, type) && may_name(c, type, canon);' \
-  '        ok = may_name(c, type, canon);'
+  '        ok = ((void)list, may_name(c, type, canon));'
 
 # A field with a target list is offered every type.
 PLANT_NEED_TEXT='CountOf(form.body'

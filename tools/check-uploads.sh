@@ -161,10 +161,10 @@ plant file-name-cut-inside-a-character $F testUploads "$T_LONG" \
   '    while (0) {'
 
 plant served-file-may-be-sniffed $S testUploads "$T_POST" \
-  '      pub.nosniff = 1;
-      pub.disposition = page.disposition[0]' \
-  '      pub.nosniff = 0;
-      pub.disposition = page.disposition[0]'
+  '      pub.csp = page.csp != NULL ? page.csp : gdefweb_public_csp();
+      pub.nosniff = 1;' \
+  '      pub.csp = page.csp != NULL ? page.csp : gdefweb_public_csp();
+      pub.nosniff = 0;'
 
 plant file-body-cap-never-raised $S testUploads "$T_CAP" \
   '              gdefweb_files_body_cap() > body_cap) {' \
