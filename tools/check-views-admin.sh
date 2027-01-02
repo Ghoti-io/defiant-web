@@ -464,6 +464,42 @@ plant rename-without-the-name $V testViews "$T_RENAME" \
 PLANT_NEED_TEXT='the entity the view had'
 plant rename-as-a-new-save $V testViews "$T_RENAME" \
   '  r = old_name != NULL ? gdefcore_viewdef_rename(cs, old_name, strlen(old_name), def)' \
-  '  r = old_name == def->name ? gdefcore_viewdef_rename(cs, old_name, strlen(old_name), def)'
+  '  r = 0 && old_name != NULL ? gdefcore_viewdef_rename(cs, old_name, strlen(old_name), def)'
+
+# ---- what can be written -----------------------------------------------------
+
+H=src/viewhelp.c
+T_HELP='ViewsHelp.TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith'
+T_EVERY='ViewsHelp.EveryOfferedPathIsAccepted'
+
+# A governed reference is offered as a way to the records it names.
+PLANT_NEED_TEXT='a governed reverse step'
+plant help-offers-a-governed-reverse-step $H testViews "$T_HELP" \
+  '      if (f->hidden || f->type != GDEFSTOR_FIELD_REFERENCE || f->personal ||' \
+  '      if (f->type != GDEFSTOR_FIELD_REFERENCE || f->personal ||'
+
+# A governed field is listed.
+PLANT_NEED_TEXT='the paths offered'
+plant help-offers-a-governed-field $H testViews "$T_HELP" \
+  '    f->hidden = closed_field(name, f->path) || governed(h, name, f->path);' \
+  '    f->hidden = closed_field(name, f->path);'
+
+# An account's password is listed.
+PLANT_NEED_TEXT='the paths of an account'
+plant help-offers-a-closed-field $H testViews "$T_HELP" \
+  '    return strcmp(field, "password") == 0 || strcmp(field, "epoch_id") == 0;' \
+  '    return strcmp(field, "epoch_id") == 0;'
+
+# A filter the core refuses is offered.
+PLANT_NEED_TEXT='the filters offered'
+plant help-filter-not-tried $H testViews "$T_HELP" \
+  '    if (accepted(h, "@id", &filter, args, in->nparams)) {' \
+  '    if (1) {'
+
+# A path through a list is offered as a sort key.
+PLANT_NEED_TEXT='refused: '
+plant help-sorts-by-a-list $H testViews "$T_EVERY" \
+  '  if (through == 0 && !f->personal) {' \
+  '  if (!f->personal) {'
 
 plant_finish

@@ -422,7 +422,7 @@ static int row_index(const char ** p, size_t * out) {
 }
 
 struct RowAction {
-  int op; /* 0 none, 'a' add, 'r' remove, 'u' up */
+  int op; /* 0 none, 'a' add, 'r' remove, 'u' up, 's' only draw again */
   int group;
   size_t at;
 };
@@ -434,6 +434,12 @@ static struct RowAction row_action(const char * action) {
   const char * p = action;
   int v;
   int g;
+  /* Draws the form again for the type now typed; no row changes. */
+  if (strcmp(action, "show-paths") == 0) {
+    out.op = 's';
+    out.group = G_COUNT;
+    return out;
+  }
   for (v = 0; v < 3 && strncmp(p, kVerb[v], strlen(kVerb[v])) != 0; v++) {
   }
   if (v == 3) {
@@ -1280,6 +1286,16 @@ static int input(struct Page * page, const char * label, const char * name, cons
          page_str(page, readonly ? "\" readonly></label> " : "\"></label> ");
 }
 
+/* An input that offers the `<datalist>` @p list (viewhelp.h). */
+static int offering(struct Page * page, const char * label, const char * name, const char * value,
+    const char * list) {
+  return page_str(page, "<label>") != 0 || esc(page, label) != 0 ||
+         page_str(page, " <input type=\"text\" name=\"") != 0 || esc(page, name) != 0 ||
+         page_str(page, "\" value=\"") != 0 || esc(page, value) != 0 ||
+         page_str(page, "\" list=\"") != 0 || page_str(page, list) != 0 ||
+         page_str(page, "\"></label> ");
+}
+
 /* The parser drops the line break that follows a text area's tag. */
 static int area(struct Page * page, const char * label, const char * name, const char * value,
     const char * rows) {
@@ -1360,7 +1376,7 @@ static int draw_columns(struct Page * page, const struct ViewForm * f) {
   }
   for (i = 0; i < drawn(f, G_COL); i++) {
     snprintf(key, sizeof key, "col%zu_field", i);
-    if (page_str(page, "<p>") != 0 || input(page, "Path", key, f->col[i].path, 0) != 0) {
+    if (page_str(page, "<p>") != 0 || offering(page, "Path", key, f->col[i].path, "view-paths") != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "col%zu_label", i);
@@ -1374,14 +1390,16 @@ static int draw_columns(struct Page * page, const struct ViewForm * f) {
 
 /* A row's sort keys, and an empty one below them while there is room. */
 static int draw_keys(struct Page * page, const char * group, size_t i, const struct Key * keys,
-    size_t nkey, const char * first) {
+    size_t nkey, const char * first, const char * list) {
   const size_t shown = nkey < GDEFCORE_VIEWDEF_MAX_SORT_KEYS ? nkey + 1 : nkey;
   size_t k;
   char key[32];
   for (k = 0; k < shown; k++) {
     snprintf(key, sizeof key, "%s%zu_key%zu_path", group, i, k);
     if (page_str(page, "<p>") != 0 ||
-        input(page, k == 0 ? first : "Then by", key, keys[k].path, 0) != 0) {
+        (list != NULL
+                ? offering(page, k == 0 ? first : "Then by", key, keys[k].path, list)
+                : input(page, k == 0 ? first : "Then by", key, keys[k].path, 0)) != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "%s%zu_key%zu_desc", group, i, k);
@@ -1404,13 +1422,13 @@ static int draw_lists(struct Page * page, const struct ViewForm * f) {
   for (i = 0; i < drawn(f, G_LIST); i++) {
     const struct List * l = &f->list[i];
     snprintf(key, sizeof key, "list%zu_path", i);
-    if (page_str(page, "<fieldset><p>") != 0 || input(page, "List", key, l->path, 0) != 0) {
+    if (page_str(page, "<fieldset><p>") != 0 || offering(page, "List", key, l->path, "view-lists") != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "list%zu_cap", i);
     if (input(page, "Most items (empty for the site's default)", key, l->cap, 0) != 0 ||
         row_buttons(page, G_LIST, i, f->count[G_LIST]) != 0 || page_str(page, "</p>") != 0 ||
-        draw_keys(page, "list", i, l->key, l->nkey, "Order by") != 0) {
+        draw_keys(page, "list", i, l->key, l->nkey, "Order by", NULL) != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "list%zu_trim", i);
@@ -1467,7 +1485,7 @@ static int draw_filters(struct Page * page, const struct ViewForm * f) {
       return -1;
     }
     snprintf(key, sizeof key, "filter%zu_name", i);
-    if (input(page, "or named filter", key, r->name, 0) != 0 || page_str(page, "</p>") != 0 ||
+    if (offering(page, "or named filter", key, r->name, "view-filters") != 0 || page_str(page, "</p>") != 0 ||
         draw_bindings(page, i, r) != 0) {
       return -1;
     }
@@ -1501,7 +1519,7 @@ static int draw_sorts(struct Page * page, const struct ViewForm * f) {
     snprintf(key, sizeof key, "sort%zu_label", i);
     if (input(page, "Label", key, s->label, 0) != 0 ||
         row_buttons(page, G_SORT, i, f->count[G_SORT]) != 0 || page_str(page, "</p>") != 0 ||
-        draw_keys(page, "sort", i, s->key, s->nkey, "By") != 0 ||
+        draw_keys(page, "sort", i, s->key, s->nkey, "By", "view-sorts") != 0 ||
         page_str(page, "</fieldset>") != 0) {
       return -1;
     }
@@ -1555,7 +1573,7 @@ static int draw_access(struct Page * page, const struct ViewForm * f) {
   for (i = 0; i < drawn(f, G_RULE); i++) {
     const struct Rule * r = &f->rule[i];
     snprintf(key, sizeof key, "rule%zu_path", i);
-    if (page_str(page, "<p>") != 0 || input(page, "Path", key, r->path, 0) != 0) {
+    if (page_str(page, "<p>") != 0 || offering(page, "Path", key, r->path, "view-records") != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "rule%zu_unchecked", i);
@@ -1604,13 +1622,15 @@ static int draw_name(struct Page * page, const struct ViewForm * f, const char *
 
 int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, const char * served) {
   const int format = f->format < 0 || f->format > 2 ? 0 : f->format;
-  if (draw_name(page, f, served) != 0 || page_str(page, "<p>") != 0 || input(page, "Type", "type", f->type, 0) != 0 ||
+  if (draw_name(page, f, served) != 0 || page_str(page, "<p>") != 0 || offering(page, "Type", "type", f->type, "view-types") != 0 ||
+      button(page, "show-paths", "Show paths") != 0 ||
       page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_lists(page, f) != 0 || draw_filters(page, f) != 0 ||
       draw_sorts(page, f) != 0 || draw_args(page, f) != 0 || draw_access(page, f) != 0 ||
       page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||
       select_of(page, "format", kFormatName, 0, 2, format) != 0 ||
       page_str(page, "</label></p><p>") != 0 ||
-      input(page, "Template (empty for view-table)", "template", f->tmpl, 0) != 0 ||
+      offering(page, "Template (empty for view-table)", "template", f->tmpl,
+          "view-templates") != 0 ||
       page_str(page, "</p><p>") != 0 ||
       input(page, "Rows in a page", "limit", f->limit, 0) != 0 || page_str(page, "</p>") != 0) {
     return -1;

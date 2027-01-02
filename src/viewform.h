@@ -61,7 +61,7 @@ int gdefweb_viewform_from_def(struct ViewForm * form, const GDEFCORE_ViewDef * d
 int gdefweb_viewform_unfit(const struct ViewForm * form);
 
 /** Whether @p action is a row button: `add-<group>`, `remove-<group>-<i>` or
- * `up-<group>-<i>`. */
+ * `up-<group>-<i>`, or `show-paths`, which changes no row. */
 int gdefweb_viewform_row_action(const char * action);
 
 /**

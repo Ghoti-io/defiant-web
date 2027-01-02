@@ -24,7 +24,7 @@
  * Views in the browser (CAP-2). /admin/views lists the stored view definitions
  * and draws one form for a view (viewform.h): its type, columns, lists, filters,
  * sorts, arguments, what a run gives, the template and the page size, with the
- * type's fields and the operators each takes written beside it. Who sees what
+ * type's fields and what else can be written for it beside it (viewhelp.h). Who sees what
  * (checks off, path rules, actions, a permission) is among its rows. A save
  * that turns checks off is shown the core's confirmation and applied only when
  * it comes back with the view's name typed; a preview of such a view takes the
@@ -55,6 +55,7 @@
 #include "adminkit.h"
 #include "nav.h"
 #include "viewform.h"
+#include "viewhelp.h"
 
 #include <ghoti.io/defiant-core/access.h>
 #include <ghoti.io/defiant-core/language.h>
@@ -329,58 +330,6 @@ static int attr(struct Page * page, const char * name, const char * value) {
   return page_str(page, " ") != 0 || page_str(page, name) != 0 ||
          page_str(page, "=\"") != 0 || page_esc(page, value, strlen(value)) != 0 ||
          page_str(page, "\"") != 0;
-}
-
-/* What may be written for the type: each field and the operators its kind takes,
- * from the core's own table. */
-static int field_table(struct Ctx * c, struct Page * page, const char * type) {
-  size_t count = 0;
-  size_t i;
-  if (type[0] == '\0' ||
-      gdefcore_type_tree_field_count(c->catalog, type, strlen(type), &count) != GDEFCORE_OK) {
-    return 0;
-  }
-  if (page_str(page, "<h2>Fields of ") != 0 || page_esc(page, type, strlen(type)) != 0 ||
-      page_str(page, "</h2><table><thead><tr><th>Field</th><th>Operators</th>"
-                     "</tr></thead><tbody>") != 0) {
-    return -1;
-  }
-  for (i = 0; i < count; i++) {
-    GDEFCORE_FieldInfo info;
-    size_t n;
-    size_t k;
-    const char * const * ops;
-    memset(&info, 0, sizeof info);
-    info.size = sizeof info;
-    if (gdefcore_type_tree_field(c->catalog, type, strlen(type), i, &info) != GDEFCORE_OK) {
-      continue;
-    }
-    if (page_str(page, "<tr><td>") != 0 || page_esc(page, info.path, info.path_len) != 0 ||
-        page_str(page, "</td><td>") != 0) {
-      return -1;
-    }
-    if (info.type == GDEFSTOR_FIELD_GROUP) {
-      if (page_str(page, "not in a condition") != 0) {
-        return -1;
-      }
-    } else {
-      ops = gdefcore_view_operators(info.type, &n);
-      for (k = 0; k < n; k++) {
-        /* A personal value is compared for equality only. */
-        if (info.personal && strcmp(ops[k], "=") != 0 && strcmp(ops[k], "!=") != 0 &&
-            strcmp(ops[k], "in") != 0) {
-          continue;
-        }
-        if ((k > 0 && page_str(page, " ") != 0) || page_esc(page, ops[k], strlen(ops[k])) != 0) {
-          return -1;
-        }
-      }
-    }
-    if (page_str(page, "</td></tr>") != 0) {
-      return -1;
-    }
-  }
-  return page_str(page, "</tbody></table>");
 }
 
 /* Whether the view turns access checks off anywhere: for the whole view, or on
@@ -679,7 +628,7 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
       goto fail;
     }
   }
-  if (field_table(c, &page, gdefweb_viewform_type(d)) != 0) {
+  if (gdefweb_viewhelp_draw(&page, c->catalog, c->alloc, gdefweb_viewform_type(d)) != 0) {
     goto fail;
   }
   gdefweb_viewform_destroy(kept);

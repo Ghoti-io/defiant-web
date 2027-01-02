@@ -226,6 +226,217 @@ const GDEFCORE_Module_Manifest * PickModule(void) {
   return &m;
 }
 
+/* The module `help`: named paths of each kind of hop, one given by a provider,
+ * named filters, and the relation one path crosses. */
+struct HelpModule {
+  GDEFCORE_Module_Relation_Column columns[2];
+  GDEFCORE_Module_Relation relation;
+  GDEFCORE_Module_Hop hops[5];
+  GDEFCORE_Module_Path paths[4];
+  GDEFCORE_Module_Path given;
+  GDEFCORE_Module_Filter_Param params[2];
+  GDEFCORE_Module_Filter filters[3];
+  GDEFCORE_Module_Path_Provider provider;
+  GDEFCORE_Module_Service service;
+  GDEFCORE_Module_Manifest manifest;
+};
+
+void Path(GDEFCORE_Module_Path * p, const char * name, GDEFCORE_Module_Hop * hop, int kind,
+    const char * type, const char * field) {
+  memset(hop, 0, sizeof *hop);
+  hop->size = sizeof *hop;
+  hop->kind = kind;
+  if (type != NULL) {
+    hop->type = type;
+    hop->type_len = strlen(type);
+  }
+  if (field != NULL) {
+    hop->field = field;
+    hop->field_len = strlen(field);
+  }
+  memset(p, 0, sizeof *p);
+  p->size = sizeof *p;
+  p->name = name;
+  p->name_len = strlen(name);
+  p->type = "site.dish";
+  p->type_len = 9;
+  p->hops = hop;
+  p->nhops = 1;
+}
+
+GDEFCORE_Result HelpGet(GDEFCORE_Catalog *, const char * name, size_t name_len,
+    GDEFCORE_Module_Path_Emit_Fn emit, void * ctx, void * user) {
+  HelpModule * m = static_cast<HelpModule *>(user);
+  return std::string(name, name_len) == "help.given" ? emit(ctx, &m->given) : GDEFCORE_OK;
+}
+
+GDEFCORE_Result HelpEach(GDEFCORE_Catalog *, GDEFCORE_Module_Path_Emit_Fn emit, void * ctx,
+    void * user) {
+  return emit(ctx, &static_cast<HelpModule *>(user)->given);
+}
+
+const GDEFCORE_Module_Manifest * HelpManifest(void) {
+  static const char kCore[] = VIEWS_STR(GHOTIIO_DEFCORE_NAME);
+  static const char * const kDish[] = {"site.dish"};
+  static const char * const kReview[] = {"site.review"};
+  static const size_t kDishLen[] = {9};
+  static const size_t kReviewLen[] = {11};
+  static HelpModule h;
+  memset(&h, 0, sizeof h);
+  auto column = [](GDEFCORE_Module_Relation_Column * c, const char * name,
+      const char * const * targets, const size_t * lens) {
+    c->size = sizeof *c;
+    c->name = name;
+    c->name_len = strlen(name);
+    c->kind = GDEFCORE_RELATION_ENTITY;
+    c->targets = targets;
+    c->target_lens = lens;
+    c->target_count = 1;
+  };
+  column(&h.columns[0], "dish", kDish, kDishLen);
+  column(&h.columns[1], "review", kReview, kReviewLen);
+  h.relation.size = sizeof h.relation;
+  h.relation.name = "help.pairs";
+  h.relation.name_len = 10;
+  h.relation.columns = h.columns;
+  h.relation.ncolumns = 2;
+  Path(&h.paths[0], "help.paired", &h.hops[0], GDEFCORE_HOP_RELATION, NULL, NULL);
+  h.hops[0].relation = "help.pairs";
+  h.hops[0].relation_len = 10;
+  h.hops[0].near = "dish";
+  h.hops[0].near_len = 4;
+  h.hops[0].far = "review";
+  h.hops[0].far_len = 6;
+  Path(&h.paths[1], "help.cook", &h.hops[1], GDEFCORE_HOP_FIELD, NULL, "chef");
+  Path(&h.paths[2], "help.rated", &h.hops[2], GDEFCORE_HOP_REVERSE, "site.review", "rated");
+  Path(&h.paths[3], "help.reviews", &h.hops[3], GDEFCORE_HOP_REVERSE, "site.review", "about");
+  Path(&h.given, "help.given", &h.hops[4], GDEFCORE_HOP_FIELD, NULL, "chef");
+  auto filter = [](GDEFCORE_Module_Filter * f, const char * name, const char * type,
+      const GDEFCORE_Module_Filter_Param * param, const char * condition) {
+    f->size = sizeof *f;
+    f->name = name;
+    f->name_len = strlen(name);
+    f->type = type;
+    f->type_len = strlen(type);
+    f->params = param;
+    f->nparams = 1;
+    f->condition = condition;
+    f->condition_len = strlen(condition);
+  };
+  for (int i = 0; i < 2; i++) {
+    h.params[i].size = sizeof h.params[i];
+    h.params[i].name = i == 0 ? "t" : "s";
+    h.params[i].name_len = 1;
+    h.params[i].type = GDEFSTOR_FIELD_TEXT;
+  }
+  filter(&h.filters[0], "help.titled", "site.dish", &h.params[0], "(= field.title $t)");
+  filter(&h.filters[1], "help.secret", "site.dish", &h.params[1], "(= field.secret $s)");
+  filter(&h.filters[2], "help.chefs", "site.chef", &h.params[0], "(= field.name $t)");
+  h.provider.size = sizeof h.provider;
+  h.provider.get = HelpGet;
+  h.provider.each = HelpEach;
+  h.provider.user = &h;
+  h.service.size = sizeof h.service;
+  h.service.name = "help.paths";
+  h.service.name_len = 10;
+  h.service.version = GDEFCORE_MODULE_PATH_PROVIDER_VERSION;
+  h.service.table = &h.provider;
+  h.manifest.size = sizeof h.manifest;
+  h.manifest.core_token = kCore;
+  h.manifest.core_token_len = strlen(kCore);
+  h.manifest.name = "help";
+  h.manifest.name_len = 4;
+  h.manifest.schema_version = 1;
+  h.manifest.relations = &h.relation;
+  h.manifest.nrelations = 1;
+  h.manifest.paths = h.paths;
+  h.manifest.npaths = 4;
+  h.manifest.filters = h.filters;
+  h.manifest.nfilters = 3;
+  h.manifest.services = &h.service;
+  h.manifest.nservices = 1;
+  h.manifest.path_provider = "help.paths";
+  h.manifest.path_provider_len = 10;
+  return &h.manifest;
+}
+
+GDEFCORE_Result GuardNoAnswer(GDEFCORE_Callback_Call *, GDEFCORE_Request *,
+    const GDEFCORE_Callback_Question *, GDEFCORE_Callback_Answer *, void *) {
+  return GDEFCORE_OK;
+}
+
+/* The module `guard`: an access callback on a field of each type, which
+ * governs it. */
+const GDEFCORE_Module_Manifest * GuardManifest(void) {
+  static const char kCore[] = VIEWS_STR(GHOTIIO_DEFCORE_NAME);
+  struct One {
+    const char * label, * type, * field, * name, * service;
+  };
+  static const One kOnes[4] = {
+      {"guard.secret", "site.dish", "secret", "secret", "guard.cb.secret"},
+      {"guard.private", "site.dish", "private", "private", "guard.cb.private"},
+      {"guard.pin", "site.chef", "pin", "pin", "guard.cb.pin"},
+      {"guard.rated", "site.review", "rated", "rated", "guard.cb.rated"}};
+  static GDEFCORE_Module_Access_Callback table;
+  static GDEFCORE_Module_Service services[4];
+  static GDEFCORE_Module_Perm perms[4];
+  static GDEFCORE_Module_Callback callbacks[4];
+  static GDEFCORE_Module_Manifest m;
+  memset(&m, 0, sizeof m);
+  memset(services, 0, sizeof services);
+  memset(perms, 0, sizeof perms);
+  memset(callbacks, 0, sizeof callbacks);
+  table.size = sizeof table;
+  table.fn = GuardNoAnswer;
+  table.user = NULL;
+  for (int i = 0; i < 4; i++) {
+    const One & one = kOnes[i];
+    services[i].size = sizeof services[i];
+    services[i].name = one.service;
+    services[i].name_len = strlen(one.service);
+    services[i].version = GDEFCORE_MODULE_ACCESS_CALLBACK_VERSION;
+    services[i].table = &table;
+    perms[i].size = sizeof perms[i];
+    perms[i].label = one.label;
+    perms[i].label_len = strlen(one.label);
+    perms[i].action = "read";
+    perms[i].action_len = 4;
+    perms[i].condition = GDEFCORE_ACCESS_ANY;
+    perms[i].type_name = one.type;
+    perms[i].type_name_len = strlen(one.type);
+    perms[i].field = one.field;
+    perms[i].field_len = strlen(one.field);
+    callbacks[i].size = sizeof callbacks[i];
+    callbacks[i].name = one.name;
+    callbacks[i].name_len = strlen(one.name);
+    callbacks[i].scope = GDEFCORE_CALLBACK_FIELD;
+    callbacks[i].permission = one.label;
+    callbacks[i].permission_len = strlen(one.label);
+    callbacks[i].type_name = one.type;
+    callbacks[i].type_name_len = strlen(one.type);
+    callbacks[i].field = one.field;
+    callbacks[i].field_len = strlen(one.field);
+    callbacks[i].service = one.service;
+    callbacks[i].service_len = strlen(one.service);
+    callbacks[i].fuel = 100;
+    callbacks[i].timeout_ms = 500;
+    callbacks[i].cache = GDEFCORE_CALLBACK_CACHE_TOKEN;
+  }
+  m.size = sizeof m;
+  m.core_token = kCore;
+  m.core_token_len = strlen(kCore);
+  m.name = "guard";
+  m.name_len = 5;
+  m.schema_version = 1;
+  m.services = services;
+  m.nservices = 4;
+  m.perms = perms;
+  m.nperms = 4;
+  m.callbacks = callbacks;
+  m.ncallbacks = 4;
+  return &m;
+}
+
 /* ---- a drawn form, submitted as a browser would ------------------------- */
 
 using Fields = std::vector<std::pair<std::string, std::string>>;
@@ -2838,6 +3049,310 @@ TEST_F(ViewsAdmin, TheContentFormShowsTheCoresRefusalOfANestedFieldByItsPath) {
       "token=" + TokenOf(form.body, "save") + "&do=save&title=T&lines-0--i=0&lines-0-sku=ABCDEFG");
   EXPECT_EQ(200, saved.status) << "a value over its field's length is refused, not stored";
   EXPECT_TRUE(Has(saved.body, "lines.sku")) << saved.body;
+}
+
+/* What the help of a type offers, read from the lists the inputs name. */
+std::vector<std::string> Offered(const std::string & page, const char * list) {
+  std::vector<std::string> out;
+  const std::string open = std::string("<datalist id=\"") + list + "\">";
+  const size_t at = page.find(open);
+  if (at == std::string::npos) {
+    return out;
+  }
+  const std::string in = page.substr(at + open.size(), page.find("</datalist>", at) - at - open.size());
+  for (size_t o = in.find("<option "); o != std::string::npos; o = in.find("<option ", o + 1)) {
+    out.push_back(Attr(in.substr(o, in.find('>', o) - o), "value"));
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::vector<std::string> Sorted(std::vector<std::string> in) {
+  std::sort(in.begin(), in.end());
+  return in;
+}
+
+std::vector<std::string> Join(std::initializer_list<std::vector<std::string>> parts) {
+  std::vector<std::string> out;
+  for (const auto & part : parts) {
+    out.insert(out.end(), part.begin(), part.end());
+  }
+  return Sorted(out);
+}
+
+const std::vector<std::string> kFacts = {"@created", "@creator", "@id", "@published"};
+const std::vector<std::string> kCreator = {"@creator.principal", "@creator.username"};
+
+/* What of a review is reached by a step, which is named before it. */
+std::vector<std::string> Review(const std::string & step) {
+  std::vector<std::string> out;
+  for (const char * field : {".@id", ".about", ".also", ".body", ".by"}) {
+    out.push_back(step + field);
+  }
+  return out;
+}
+
+class ViewsHelp : public ViewsAdmin {
+ protected:
+  void Toggle(const char * name, bool on) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, on ? gdefcore_module_enable(host_, cs, name, strlen(name))
+                              : gdefcore_module_disable(host_, cs, name, strlen(name)));
+    char * confirm = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_confirmation(cs, &confirm, &n));
+    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, confirm, n);
+    size_t why_n = 0;
+    const char * why = gdefcore_changeset_refusal(cs, &why_n);
+    ASSERT_EQ(GDEFCORE_OK, rc) << name << ": " << std::string(why ? why : "", why_n);
+    gdefcore_text_free(catalog, confirm);
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  static GDEFCORE_Field Reference(const char * name, const char * const * to, const size_t * len) {
+    GDEFCORE_Field f = Field(name, 0, 0);
+    f.type = GDEFSTOR_FIELD_REFERENCE;
+    f.targets = to;
+    f.target_lens = len;
+    f.target_count = 1;
+    return f;
+  }
+
+  void Define(const char * type, const std::vector<GDEFCORE_Field> & fields) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, type, strlen(type),
+                               GDEFCORE_TYPE_CONTENT, fields.data(), fields.size()));
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  /* Dishes, chefs and reviews, with the two modules over them. */
+  void Kitchen() {
+    static const char * const chef[] = {"site.chef"};
+    static const char * const dish[] = {"site.dish"};
+    static const char * const account[] = {"core.account"};
+    static const size_t chef_len[] = {9};
+    static const size_t dish_len[] = {9};
+    static const size_t account_len[] = {12};
+    Open();
+    GDEFCORE_Field stars = Field("stars", 0, 0);
+    stars.type = GDEFSTOR_FIELD_INTEGER;
+    Define("site.chef", {Field("name", 0, 0), stars, Field("pin", 0, 0)});
+    GDEFCORE_Field sku = Field("sku", 0, 0);
+    GDEFCORE_Field lines = Field("lines", 0, 1);
+    lines.type = GDEFSTOR_FIELD_GROUP;
+    lines.children = &sku;
+    lines.child_count = 1;
+    Define("site.dish", {Field("title", 0, 0), Field("tags", 0, 1), Field("secret", 0, 0),
+                            Reference("chef", chef, chef_len),
+                            Reference("private", chef, chef_len), lines});
+    Define("site.review", {Field("body", 0, 0), Reference("about", dish, dish_len),
+                              Reference("also", dish, dish_len), Reference("rated", dish, dish_len),
+                              Reference("by", account, account_len)});
+    UseHost();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, HelpManifest));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, GuardManifest));
+    Toggle("help", true);
+    Toggle("guard", true);
+  }
+
+  /* The form of a new view of @p type, after its button for the paths. */
+  std::string Help(const char * type) {
+    const Reply blank = Get("/admin/views/+new", ada_);
+    const Reply shown = Press(blank.body, "show-paths", ada_, {{"type", type}});
+    EXPECT_EQ(200, shown.status) << shown.body;
+    return shown.body;
+  }
+
+  /* Whether the core accepts @p d, a view of @p base; its reason if not. */
+  std::string Why(const char * base, const GDEFCORE_ViewDef & d) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_ViewDef def = d;
+    char why[512] = "";
+    def.name = "offered";
+    def.name_len = 7;
+    def.base = base;
+    def.base_len = strlen(base);
+    const GDEFCORE_Result rc = gdefcore_viewdef_validate(catalog, &def, why, sizeof why);
+    gdefcore_catalog_destroy(catalog);
+    return rc == GDEFCORE_OK ? std::string() : std::string("refused: ") + why;
+  }
+};
+
+/* The offered paths, lists, records and filters of a type are these and no
+ * others: nothing closed, nothing governed, nothing of a disabled module. */
+TEST_F(ViewsHelp, TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith) {
+  Kitchen();
+  ASSERT_FALSE(HasFatalFailure());
+  const std::string page = Help("site.dish");
+  const std::vector<std::string> own = {"chef", "chef.name", "chef.stars", "lines.sku", "tags",
+      "tags.@value", "title"};
+  std::vector<std::string> paths = Join({kFacts, kCreator, own,
+      Review("<site.review:about>"), Review("<site.review:also>"), Review("{help.paired}"),
+      Review("{help.reviews}"), {"{help.cook}.@id", "{help.cook}.name", "{help.cook}.stars",
+          "{help.given}.@id", "{help.given}.name", "{help.given}.stars"}});
+  EXPECT_EQ(paths, Offered(page, "view-paths")) << "the paths offered";
+  EXPECT_EQ(Sorted({"lines", "tags", "<site.review:about>", "<site.review:also>", "{help.paired}",
+                "{help.reviews}"}),
+      Offered(page, "view-lists"))
+      << "the lists offered";
+  EXPECT_EQ(Sorted({"chef", "@creator", "<site.review:about>", "<site.review:also>",
+                "{help.paired}", "{help.reviews}", "{help.cook}", "{help.given}"}),
+      Offered(page, "view-records"))
+      << "the records offered";
+  EXPECT_EQ(Sorted({"@created", "@creator", "@id", "@published", "@creator.principal",
+                "@creator.username", "chef", "chef.name", "chef.stars", "title", "{help.cook}.@id",
+                "{help.cook}.name", "{help.cook}.stars", "{help.given}.@id", "{help.given}.name",
+                "{help.given}.stars"}),
+      Offered(page, "view-sorts"))
+      << "the sort keys offered";
+  EXPECT_EQ(std::vector<std::string>{"help.titled"}, Offered(page, "view-filters"))
+      << "the filters offered";
+  EXPECT_TRUE(Has(page, "<code>help.titled (t: text)</code>")) << page;
+  EXPECT_TRUE(Has(page, "<h2>Fields of site.dish</h2>")) << page;
+  EXPECT_TRUE(Has(page, "<tr><td>title</td><td>= != in contains starts-with</td></tr>")) << page;
+  EXPECT_FALSE(Has(page, "secret")) << "a governed field or a filter over one: " << page;
+  EXPECT_FALSE(Has(page, "<td>private</td>")) << page;
+  EXPECT_FALSE(Has(page, "review:rated")) << "a governed reverse step: " << page;
+  EXPECT_FALSE(Has(page, ".rated")) << page;
+  EXPECT_FALSE(Has(page, ".pin")) << "a governed field one reference away: " << page;
+
+  /* The inputs name the lists. */
+  for (const char * input : {"col0_field\" value=\"\" list=\"view-paths\"",
+           "sort0_key0_path\" value=\"\" list=\"view-sorts\"",
+           "list0_path\" value=\"\" list=\"view-lists\"",
+           "rule0_path\" value=\"\" list=\"view-records\"",
+           "filter1_name\" value=\"\" list=\"view-filters\"",
+           "name=\"type\" value=\"site.dish\" list=\"view-types\"",
+           "name=\"template\" value=\"\" list=\"view-templates\""}) {
+    EXPECT_TRUE(Has(page, input)) << input << page;
+  }
+  const std::vector<std::string> types = Offered(page, "view-types");
+  for (const char * type : {"core.account", "site.chef", "site.dish", "site.review"}) {
+    EXPECT_TRUE(std::find(types.begin(), types.end(), type) != types.end()) << type;
+  }
+  for (const char * type : {"core.account_epoch", "core.relation", "core.relation_row"}) {
+    EXPECT_TRUE(std::find(types.begin(), types.end(), type) == types.end()) << type;
+  }
+  const std::vector<std::string> templates = Offered(page, "view-templates");
+  EXPECT_TRUE(std::find(templates.begin(), templates.end(), "view-table") != templates.end())
+      << page;
+
+  /* An account's secrets are not among its fields. */
+  const std::string account = Help("core.account");
+  EXPECT_EQ(Join({kFacts, kCreator, {"principal", "username"}, Review("<site.review:by>")}),
+      Offered(account, "view-paths"))
+      << "the paths of an account";
+  EXPECT_FALSE(Has(account, "password")) << account;
+  EXPECT_FALSE(Has(account, "epoch_id")) << account;
+
+  /* A type that is not there has no help. */
+  const std::string none = Help("core.account_epoch");
+  EXPECT_TRUE(Offered(none, "view-paths").empty()) << none;
+  EXPECT_FALSE(Has(none, "<h2>Fields of")) << none;
+
+  Toggle("guard", false);
+  Toggle("help", false);
+  ASSERT_FALSE(HasFatalFailure());
+  const std::string without = Help("site.dish");
+  EXPECT_TRUE(Offered(without, "view-filters").empty()) << "a disabled module's filter: " << without;
+  EXPECT_FALSE(Has(without, "{help.")) << "a disabled module's path: " << without;
+  EXPECT_TRUE(Has(without, "<code>&lt;site.review:rated&gt;.body</code>")) << without;
+}
+
+/* Every path, sort key, list, record and filter offered is one the core takes
+ * in a view of one column. */
+TEST_F(ViewsHelp, EveryOfferedPathIsAccepted) {
+  Kitchen();
+  ASSERT_FALSE(HasFatalFailure());
+  for (const char * base : {"site.dish", "core.account"}) {
+    const std::string page = Help(base);
+    const std::vector<std::string> paths = Offered(page, "view-paths");
+    ASSERT_FALSE(paths.empty()) << base;
+    /* A column under @p prefix, which a list's or a record's rule is for. */
+    auto under = [&paths](const std::string & prefix) {
+      for (const std::string & one : paths) {
+        if (one.compare(0, prefix.size() + 1, prefix + ".") == 0) {
+          return one;
+        }
+      }
+      return std::find(paths.begin(), paths.end(), prefix) != paths.end() ? prefix
+                                                                          : std::string();
+    };
+    auto view = [](GDEFCORE_ViewDef * d, GDEFCORE_ViewDef_Field * field, const std::string & path) {
+      gdefcore_viewdef_init(d);
+      *field = {sizeof *field, path.data(), path.size(), NULL, 0};
+      d->fields = field;
+      d->field_count = 1;
+      d->filters = NULL;
+      d->filter_count = 0;
+    };
+    GDEFCORE_ViewDef d;
+    GDEFCORE_ViewDef_Field field;
+    for (const std::string & path : paths) {
+      view(&d, &field, path);
+      EXPECT_EQ("", Why(base, d)) << "column " << path;
+    }
+    for (const std::string & path : Offered(page, "view-sorts")) {
+      const std::string column = "@id";
+      GDEFCORE_ViewDef_SortKey key = {sizeof key, path.data(), path.size(), 0};
+      GDEFCORE_ViewDef_Sort sort = {sizeof sort, "by", 2, "By", 2, &key, 1};
+      view(&d, &field, column);
+      d.sorts = &sort;
+      d.sort_count = 1;
+      EXPECT_EQ("", Why(base, d)) << "sort " << path;
+    }
+    for (const std::string & path : Offered(page, "view-lists")) {
+      const std::string column = under(path);
+      GDEFCORE_ViewDef_List list = {};
+      list.size = sizeof list;
+      list.path = path.data();
+      list.path_len = path.size();
+      list.cap = 3;
+      ASSERT_FALSE(column.empty()) << "no column goes through " << path;
+      view(&d, &field, column);
+      d.lists = &list;
+      d.list_count = 1;
+      EXPECT_EQ("", Why(base, d)) << "list " << path;
+    }
+    for (const std::string & path : Offered(page, "view-records")) {
+      const std::string column = under(path);
+      GDEFCORE_ViewDef_PathRule rule = {};
+      rule.size = sizeof rule;
+      rule.path = path.data();
+      rule.path_len = path.size();
+      rule.unpublished = 1;
+      ASSERT_FALSE(column.empty()) << "no column goes through " << path;
+      view(&d, &field, column);
+      d.rules = &rule;
+      d.rule_count = 1;
+      EXPECT_EQ("", Why(base, d)) << "record " << path;
+    }
+    for (const std::string & name : Offered(page, "view-filters")) {
+      const std::string column = "@id";
+      GDEFCORE_ViewDef_Arg arg = {sizeof arg, "a", 1, GDEFCORE_VIEW_SOURCE_EXPOSED, NULL, 0};
+      GDEFCORE_ViewDef_Binding bind = {};
+      bind.size = sizeof bind;
+      bind.param = "t";
+      bind.param_len = 1;
+      bind.arg = "a";
+      bind.arg_len = 1;
+      GDEFCORE_ViewDef_Filter filter = {};
+      filter.size = sizeof filter;
+      filter.name = name.data();
+      filter.name_len = name.size();
+      filter.bindings = &bind;
+      filter.binding_count = 1;
+      view(&d, &field, column);
+      d.filters = &filter;
+      d.filter_count = 1;
+      d.args = &arg;
+      d.arg_count = 1;
+      EXPECT_EQ("", Why(base, d)) << "filter " << name;
+    }
+  }
 }
 
 int main(int argc, char ** argv) {

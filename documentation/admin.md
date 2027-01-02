@@ -116,8 +116,16 @@ rows and one empty row; buttons add a row, remove one and move one up, with no
 script, and draw the form again without saving. Enter saves. A row whose text
 inputs are all empty is dropped, and every group holds as many rows as the core
 takes. A new view starts with the filter that lists published entries only,
-which can be removed. The form lists the type's fields and the operators each
-takes.
+which can be removed.
+
+Beside the form is what can be written for the type in it: its fields and the
+operators each takes, the record facts, `@value`, the paths through a reference,
+the reverse steps into the type, the named paths and named filters of the enabled
+modules, and the lists. The inputs for a type, a template, a column, a sort key,
+a list, a path rule and a named filter offer the same to choose from. "Show
+paths" draws them for a type just typed. Closed types and fields, an account's
+`password` and `epoch_id` among them, and fields an access callback governs are
+not listed. What is not listed may still be typed; the core judges it.
 
 A named filter is typed by its name, `module.name`. When the form is drawn
 again, by a button or by a refused save, each parameter of the filter gets a

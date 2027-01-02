@@ -11,7 +11,8 @@
 # two. files (src/files.c, src/multipart.c, src/blobdir.c) is the upload page, a file's public
 # address and the reader of a multipart body; files.c is built on adminkit.h and nav.h, and
 # files.h and multipart.h are private to them. views (src/views.c) is the editor of stored views and a view's public page, built on
-# the same adminkit.h; its header is private to it, admin.c and server.c. The editor's form is src/viewform.c, whose header is private to it and views.c. nav (src/nav.c, src/nav.h) is the admin area's navigation: its routes,
+# the same adminkit.h; its header is private to it, admin.c and server.c. The editor's form is src/viewform.c and the help beside it src/viewhelp.c, the
+# header of each private to it and views.c. nav (src/nav.c, src/nav.h) is the admin area's navigation: its routes,
 # links and the widgets that draw them. Its header is private to nav.c and the
 # admin pages that splice it in, and server.c, which asks where a sign-in lands. core.c (results and the default allocator),
 # the public headers, the defiant program and demo under app/ and the tests use
@@ -39,10 +40,11 @@ owners_of() {
   case "$1" in
     admin.h) printf '%s\n' 'admin.c content.c views.c files.c server.c' ;;
     nav.h) printf '%s\n' 'admin.c content.c views.c files.c nav.c server.c' ;;
-    adminkit.h) printf '%s\n' 'admin.c content.c views.c viewform.c files.c' ;;
+    adminkit.h) printf '%s\n' 'admin.c content.c views.c viewform.c viewhelp.c files.c' ;;
     content.h) printf '%s\n' 'admin.c content.c' ;;
     views.h) printf '%s\n' 'admin.c views.c server.c' ;;
     viewform.h) printf '%s\n' 'views.c viewform.c' ;;
+    viewhelp.h) printf '%s\n' 'views.c viewhelp.c' ;;
     files.h) printf '%s\n' 'admin.c files.c server.c' ;;
     multipart.h) printf '%s\n' 'files.c multipart.c' ;;
     *) printf '\n' ;;
