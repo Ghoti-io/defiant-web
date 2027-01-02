@@ -55,6 +55,9 @@
 #define kAttempts 64
 #define kAttemptKey 512
 #define kBodyCap (64u * 1024u)
+/* The most a posted view form holds: every text of a view at the core's caps,
+ * encoded, is far over a form's. */
+#define kViewsBodyCap (4u * 1024u * 1024u)
 /* Room for a file's form besides the file (files.c). */
 #define kUploadRoom (16u * 1024u)
 #define kStack (1024u * 1024u)
@@ -1352,6 +1355,7 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
   GHTTP_Allocator parser_alloc;
   char * body = NULL;
   size_t body_len = 0;
+  size_t body_size = 0;
   int saw_end = 0;
   int rc = -1;
   const GHTTP_Request * request;
@@ -1406,7 +1410,8 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
         char * next;
         ghttp_parser_body(parser, &data, &len);
         if (!cap_decided) {
-          /* Only a file posted to its own page may hold more than a form does. */
+          /* Only a file posted to its own page, or a view's form, may hold more
+           * than a form does. */
           const GHTTP_Request * head_req = ghttp_parser_request(parser);
           const char * head_path = NULL;
           size_t head_path_len = 0;
@@ -1421,21 +1426,34 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
               gdefweb_files_body_cap() > body_cap) {
             body_cap = gdefweb_files_body_cap();
           }
+          if (head_req != NULL && strcmp(ghttp_request_method(head_req), "POST") == 0 &&
+              head_path != NULL && head_path_len > sizeof "/admin/views/" - 1 &&
+              memcmp(head_path, "/admin/views/", sizeof "/admin/views/" - 1) == 0) {
+            body_cap = kViewsBodyCap;
+          }
         }
         if (body_len + len > body_cap) {
           goto done;
         }
-        /* Not realloc: the block it leaves behind would hold the body. */
-        next = (char *)mem_alloc(server->alloc, body_len + len + 1);
-        if (next == NULL) {
-          goto done;
+        if (body_len + len + 1 > body_size) {
+          /* Doubled, so that a long body is not copied for every piece of it.
+           * Not realloc: the block it leaves behind would hold the body. */
+          size_t size = body_size == 0 ? 1024 : body_size;
+          while (size < body_len + len + 1) {
+            size *= 2;
+          }
+          next = (char *)mem_alloc(server->alloc, size);
+          if (next == NULL) {
+            goto done;
+          }
+          if (body != NULL) {
+            memcpy(next, body, body_len);
+            wipe(body, body_len);
+            mem_free(server->alloc, body);
+          }
+          body = next;
+          body_size = size;
         }
-        if (body != NULL) {
-          memcpy(next, body, body_len);
-          wipe(body, body_len);
-          mem_free(server->alloc, body);
-        }
-        body = next;
         memcpy(body + body_len, data, len);
         body_len += len;
         body[body_len] = '\0';

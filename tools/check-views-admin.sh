@@ -152,8 +152,8 @@ plant reason-dropped $V testViews "$T_REFUSE" \
 # A new form may replace a view that is there.
 PLANT_NEED_TEXT='a view of that name exists already'
 plant new-replaces-existing $V testViews "$T_REFUSE" \
-  '  } else if (entity[0] == '"'"'\0'"'"' && view_entity(c, d.name, own)) {' \
-  '  } else if (0 && view_entity(c, d.name, own)) {'
+  '    } else if (entity[0] == '"'"'\0'"'"' && view_entity(c, gdefweb_viewform_name(d), own)) {' \
+  '    } else if (0 && view_entity(c, gdefweb_viewform_name(d), own)) {'
 
 # A delete does not need the name typed.
 PLANT_NEED_TEXT='Nothing was changed'
@@ -166,9 +166,9 @@ PLANT_NEED_TEXT='out of date'
 plant delete-stale-accepted $V testViews "$T_PAGE" \
   '      strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
       !base_matches(c->catalog, entity, base)) {
-    return form_page(c, &d, entity, def, NULL,' \
+    return form_page(c, NULL, entity, name, def, NULL, NULL,' \
   '      strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0) {
-    return form_page(c, &d, entity, def, NULL,'
+    return form_page(c, NULL, entity, name, def, NULL, NULL,'
 
 # The page asked for is not the page given.
 PLANT_NEED_TEXT='the one row left'
@@ -239,8 +239,8 @@ plant preview-of-the-published $V testViews \
 PLANT_NEED_TEXT='fieldset disabled'
 plant broken-view-read-only $V testViews \
   'ViewsAdmin.AViewThatNoLongerRunsIsRepairedFromTheForm' \
-  '    return gdefcore_viewdef_same(def, &b.def);' \
-  '    return 0;'
+  '    same = gdefcore_viewdef_same(def, built);' \
+  '    same = 0;'
 
 # The copies of a drawn body are given back as they are.
 PLANT_NEED_TEXT='looking.left'
@@ -259,5 +259,105 @@ plant maintenance-while-serving src/server.c testLanguage \
     *out_remaining = 1;' \
   '  if (server->serving && server->inst == NULL) {
     *out_remaining = 1;'
+
+# ---- the form's rows ------------------------------------------------------
+
+F=src/viewform.c
+T_ROUND='ViewsAdmin.WhatCodeCanBuildTheFormHoldsAndSavesUnchanged'
+T_BUTTON='ViewsAdmin.ARowButtonSavesNothingAndKeepsTheBaseRevision'
+T_ROWS='ViewsAdmin.RowsAreAddedRemovedAndMovedInOrder'
+T_POST='ViewsAdmin.APostTheFormHasNoPlaceForIsRefused'
+
+# One member the form holds is not in what it builds.
+PLANT_NEED_TEXT='is read-only'
+plant filter-optional-dropped $F testViews "$T_ROUND" \
+  '    out->optional = f->filter[i].optional;' \
+  '    out->optional = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant sort-label-dropped $F testViews "$T_ROUND" \
+  '    member(&out->label, &out->label_len, f->sort[i].label);' \
+  '    member(&out->label, &out->label_len, f->sort[i].name);'
+PLANT_NEED_TEXT='is read-only'
+plant second-sort-dropped $F testViews "$T_ROUND" \
+  '  def->sort_count = f->count[G_SORT];' \
+  '  def->sort_count = f->count[G_SORT] > 1 ? 1 : f->count[G_SORT];'
+PLANT_NEED_TEXT='is read-only'
+plant key-descending-dropped $F testViews "$T_ROUND" \
+  '      key->descending = f->sort[i].key[k].descending;' \
+  '      key->descending = 0;'
+
+# The guard is skipped, and what the form dropped is saved.
+PLANT_NEED_TEXT='Stored(name)'
+plantm dropped-and-not-compared testViews "$T_ROUND" \
+  $V '    same = stored_n == again_n && memcmp(stored, again, stored_n) == 0;' \
+  '    same = 1;' \
+  $F '    out->optional = f->filter[i].optional;' \
+  '    out->optional = 0;'
+
+# A row button stores what is on the form.
+PLANT_NEED_TEXT='added.status'
+plant row-button-saves $V testViews "$T_BUTTON" \
+  '  const int save = strcmp(action, "save") == 0;' \
+  '  const int save = strcmp(action, "save") == 0 || (entity[0] != '"'"'\0'"'"' && action[0] != '"'"'\0'"'"');'
+
+# A row button's redraw is signed again, with the revision of now.
+PLANT_NEED_TEXT='changed while you were editing'
+plant row-button-re-signs $V testViews "$T_BUTTON" \
+  'stored, valid ? token : NULL,' \
+  'stored, valid && save ? token : NULL,'
+
+# So is a refusal's.
+PLANT_NEED_TEXT='changed while you were editing'
+plant refusal-re-signs $V testViews "$T_BUTTON" \
+  'stored, valid ? token : NULL,' \
+  'stored, valid && reason == NULL && notice == NULL ? token : NULL,'
+
+# The rows are read up to the first missing index.
+PLANT_NEED_TEXT='col1_field'
+plant stops-at-a-missing-row $F testViews "$T_POST" \
+  '    const int state = row_state(f, g, i);' \
+  '    const int state = row_state(f, g, i);
+    if (state == ROW_ABSENT) {
+      break;
+    }'
+
+# A posted name the form does not have is passed over.
+PLANT_NEED_TEXT='&published=1'
+plant unknown-name-ignored $F testViews "$T_POST" \
+  '    *refused = why;' \
+  '    *refused = why == kNoPlace ? NULL : why;'
+
+# A row past its cap is passed over.
+PLANT_NEED_TEXT='&col64_field'
+plant past-cap-ignored $F testViews "$T_POST" \
+  '  if (i >= kGroupCap[g]) {
+    return kPastCap;' \
+  '  if (i >= kGroupCap[g]) {
+    slot->kind = K_IGNORED;
+    return NULL;'
+
+# A page size that is not a number is read as 0.
+PLANT_NEED_TEXT='written in digits'
+plant bad-number-read-as-0 $F testViews "$T_REFUSE" \
+  '  } else if (!digits(f->limit)) {' \
+  '  } else if (f->format > 2 && !digits(f->limit)) {'
+
+# A view's form is held to the size of any other.
+PLANT_NEED_TEXT='cap-filters'
+plant body-limit-of-a-form src/server.c testViews "$T_ROUND" \
+  '            body_cap = kViewsBodyCap;' \
+  '            body_cap = kBodyCap;'
+
+# Move up moves the row down.
+PLANT_NEED_TEXT='title;notes;course;'
+plant move-up-moves-down $F testViews "$T_ROWS" \
+  '    row_swap(f, g, moved, moved - 1);' \
+  '    row_swap(f, g, moved, moved + 1 < n ? moved + 1 : moved);'
+
+# The CR LF a browser sends is not read as LF.
+PLANT_NEED_TEXT='saved.status'
+plant line-breaks-not-folded $F testViews "$T_ROUND" \
+  '      if (value[i] != '"'"'\r'"'"' || i + 1 >= len || value[i + 1] != '"'"'\n'"'"') {' \
+  '      if (len > 0) {'
 
 plant_finish

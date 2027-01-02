@@ -1,0 +1,94 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Web.
+ *
+ * Ghoti.io Defiant Web is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Web is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * The form of a view, as rows of text: filled from a stored definition or from
+ * a posted body, drawn as inputs, and built back into a GDEFCORE_ViewDef.
+ * Rows are added, removed and moved up by buttons of the form, with no script.
+ * It judges nothing the core judges. Not a public header.
+ */
+
+#ifndef GHOTI_IO_GDEFWEB_VIEWFORM_H
+#define GHOTI_IO_GDEFWEB_VIEWFORM_H
+
+#include <ghoti.io/defiant-web/macros.h>
+#include "adminkit.h"
+
+#include <ghoti.io/defiant-core/viewdef.h>
+
+#include <stddef.h>
+
+struct ViewForm;
+
+/** An empty form; NULL when there is no memory. */
+struct ViewForm * gdefweb_viewform_create(const GDEFWEB_Allocator * alloc);
+
+/** Release a form and every text it holds. NULL is ignored. */
+void gdefweb_viewform_destroy(struct ViewForm * form);
+
+/** Fill an empty form for a new view. 0, or -1 for no memory. */
+int gdefweb_viewform_new_view(struct ViewForm * form);
+
+/**
+ * @brief Fill an empty form from a stored definition. What the form has no
+ * input for is left out, so a caller compares what the form builds with the
+ * definition; a text its input cannot return marks the form
+ * (gdefweb_viewform_unfit()). 0, or -1 for no memory.
+ */
+int gdefweb_viewform_from_def(struct ViewForm * form, const GDEFCORE_ViewDef * def);
+
+/** Whether the form holds a text that a browser would not send back as it is. */
+int gdefweb_viewform_unfit(const struct ViewForm * form);
+
+/** Whether @p action is a row button: `add-<group>`, `remove-<group>-<i>` or
+ * `up-<group>-<i>`. */
+int gdefweb_viewform_row_action(const char * action);
+
+/**
+ * @brief Fill an empty form from a posted body, reading each pair once. Rows
+ * whose text inputs are all empty are dropped, and @p action, when it is a row
+ * button, is applied.
+ *
+ * Returns 0, or -1 for no memory. A body with a pair the form has no place for
+ * (an unknown or repeated name, a row past its cap, a value that does not
+ * decode or holds a zero byte) sets @p refused to why: nothing of it is to be
+ * used. A value the form can hold and draw but not save sets @p unsavable to
+ * why. Both are NULL otherwise.
+ */
+int gdefweb_viewform_from_body(struct ViewForm * form, const char * body, size_t body_len,
+    const char * action, const char ** refused, const char ** unsavable);
+
+/** The definition the form says. It and its texts are the form's, valid until
+ * the form is destroyed or this is called again. */
+const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * form);
+
+/** The view's name as typed; never NULL. */
+const char * gdefweb_viewform_name(const struct ViewForm * form);
+
+/** The base type as typed; never NULL. */
+const char * gdefweb_viewform_type(const struct ViewForm * form);
+
+/** Draw the form's inputs and row buttons; with @p named the name is
+ * read-only. 0, or -1. */
+int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * form, int named);
+
+#endif

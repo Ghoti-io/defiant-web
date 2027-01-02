@@ -1,0 +1,1021 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Defiant Web.
+ *
+ * Ghoti.io Defiant Web is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Defiant Web is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * The form of a view (viewform.h). Each group of rows is an array as long as
+ * the core's cap for it. A posted row goes to the slot its index names, so a
+ * missing index hides nothing after it; the slots are then closed up.
+ */
+
+#include "viewform.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define VIEWFORM_LIMIT_DEFAULT "25"
+
+static const char kPublished[] = "(= state \"published\")";
+static const char * const kSourceName[] = {"", "url", "exposed", "principal", "fixed"};
+static const char * const kFormatName[] = {"page", "csv", "json"};
+
+static const char kNoPlace[] = "the form holds a field it does not have";
+static const char kPastCap[] = "the form holds more rows than a view takes";
+static const char kTwice[] = "the form holds a field twice";
+
+/* A text as typed: NULL where there is none (or, while a body is read, where
+ * the pair has not been seen). */
+struct Column {
+  char * path;
+  char * label;
+};
+
+struct Filter {
+  char * condition;
+  int optional;
+};
+
+struct Key {
+  char * path;
+  int descending;
+};
+
+struct Sort {
+  char * name;
+  char * label;
+  struct Key key[GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  size_t nkey;
+};
+
+struct Arg {
+  char * name;
+  int source; /* 0 for one the core does not have */
+  char * value;
+};
+
+enum Group { G_COL, G_FILTER, G_SORT, G_ARG, G_COUNT };
+
+static const char * const kGroupName[G_COUNT] = {"col", "filter", "sort", "arg"};
+static const size_t kGroupCap[G_COUNT] = {GDEFCORE_VIEWDEF_MAX_FIELDS,
+    GDEFCORE_VIEWDEF_MAX_FILTERS, GDEFCORE_VIEWDEF_MAX_SORTS, GDEFCORE_VIEWDEF_MAX_ARGS};
+
+struct ViewForm {
+  const GDEFWEB_Allocator * alloc;
+  char * name;
+  char * type;
+  char * format_text; /* as posted */
+  char * tmpl;
+  char * limit;
+  int format; /* -1 for one the core does not have */
+  struct Column col[GDEFCORE_VIEWDEF_MAX_FIELDS];
+  struct Filter filter[GDEFCORE_VIEWDEF_MAX_FILTERS];
+  struct Sort sort[GDEFCORE_VIEWDEF_MAX_SORTS];
+  struct Arg arg[GDEFCORE_VIEWDEF_MAX_ARGS];
+  size_t count[G_COUNT];
+  size_t spare[G_COUNT]; /* empty rows to draw below them */
+  int unfit;
+
+  /* What gdefweb_viewform_def() builds. */
+  GDEFCORE_ViewDef def;
+  GDEFCORE_ViewDef_Field fields[GDEFCORE_VIEWDEF_MAX_FIELDS];
+  GDEFCORE_ViewDef_Filter filters[GDEFCORE_VIEWDEF_MAX_FILTERS];
+  GDEFCORE_ViewDef_Sort sorts[GDEFCORE_VIEWDEF_MAX_SORTS];
+  GDEFCORE_ViewDef_SortKey keys[GDEFCORE_VIEWDEF_MAX_SORTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  GDEFCORE_ViewDef_Arg args[GDEFCORE_VIEWDEF_MAX_ARGS];
+};
+
+/* ---- texts ---------------------------------------------------------------- */
+
+static const char * str(const char * s) {
+  return s == NULL ? "" : s;
+}
+
+static int empty(const char * s) {
+  return s == NULL || s[0] == '\0';
+}
+
+static void drop(struct ViewForm * f, char * s) {
+  gcu_allocator_free(f->alloc, s);
+}
+
+static char * copy(struct ViewForm * f, const char * s, size_t n) {
+  char * out = (char *)gcu_allocator_malloc(f->alloc, n + 1);
+  if (out != NULL) {
+    if (n > 0) {
+      memcpy(out, s, n);
+    }
+    out[n] = '\0';
+  }
+  return out;
+}
+
+static void col_clear(struct ViewForm * f, struct Column * c) {
+  drop(f, c->path);
+  drop(f, c->label);
+  memset(c, 0, sizeof *c);
+}
+
+static void filter_clear(struct ViewForm * f, struct Filter * r) {
+  drop(f, r->condition);
+  memset(r, 0, sizeof *r);
+}
+
+static void sort_clear(struct ViewForm * f, struct Sort * s) {
+  size_t i;
+  drop(f, s->name);
+  drop(f, s->label);
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; i++) {
+    drop(f, s->key[i].path);
+  }
+  memset(s, 0, sizeof *s);
+}
+
+static void arg_clear(struct ViewForm * f, struct Arg * a) {
+  drop(f, a->name);
+  drop(f, a->value);
+  memset(a, 0, sizeof *a);
+}
+
+struct ViewForm * gdefweb_viewform_create(const GDEFWEB_Allocator * alloc) {
+  struct ViewForm * f = (struct ViewForm *)gcu_allocator_malloc(alloc, sizeof *f);
+  size_t g;
+  if (f == NULL) {
+    return NULL;
+  }
+  memset(f, 0, sizeof *f);
+  f->alloc = alloc;
+  for (g = 0; g < G_COUNT; g++) {
+    f->spare[g] = 1;
+  }
+  return f;
+}
+
+void gdefweb_viewform_destroy(struct ViewForm * f) {
+  size_t i;
+  if (f == NULL) {
+    return;
+  }
+  drop(f, f->name);
+  drop(f, f->type);
+  drop(f, f->format_text);
+  drop(f, f->tmpl);
+  drop(f, f->limit);
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FIELDS; i++) {
+    col_clear(f, &f->col[i]);
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FILTERS; i++) {
+    filter_clear(f, &f->filter[i]);
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_SORTS; i++) {
+    sort_clear(f, &f->sort[i]);
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
+    arg_clear(f, &f->arg[i]);
+  }
+  gcu_allocator_free(f->alloc, f);
+}
+
+int gdefweb_viewform_new_view(struct ViewForm * f) {
+  f->format = GDEFCORE_VIEWDEF_PAGE;
+  f->limit = copy(f, VIEWFORM_LIMIT_DEFAULT, strlen(VIEWFORM_LIMIT_DEFAULT));
+  f->filter[0].condition = copy(f, kPublished, sizeof kPublished - 1);
+  f->count[G_FILTER] = 1;
+  return f->limit != NULL && f->filter[0].condition != NULL ? 0 : -1;
+}
+
+/* ---- from a stored definition --------------------------------------------- */
+
+/* The stored text @p s in @p out. A one-line input cannot send back a line
+ * break, and a text area sends a carriage return as part of one: either, like a
+ * zero byte, marks the form. */
+static int take(struct ViewForm * f, char ** out, const char * s, size_t n, int one_line) {
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (s[i] == '\0' || s[i] == '\r' || (one_line && s[i] == '\n')) {
+      f->unfit = 1;
+    }
+  }
+  if (n == 0) {
+    return 0;
+  }
+  *out = copy(f, s, n);
+  return *out == NULL ? -1 : 0;
+}
+
+int gdefweb_viewform_from_def(struct ViewForm * f, const GDEFCORE_ViewDef * def) {
+  size_t i;
+  size_t k;
+  char limit[24];
+  int failed = 0;
+  failed |= take(f, &f->name, def->name, def->name_len, 1);
+  failed |= take(f, &f->type, def->base, def->base_len, 1);
+  failed |= take(f, &f->tmpl, def->template_name, def->template_name_len, 1);
+  f->format = def->format;
+  snprintf(limit, sizeof limit, "%llu", (unsigned long long)def->page_size);
+  failed |= take(f, &f->limit, limit, strlen(limit), 1);
+  for (i = 0; i < def->field_count && i < GDEFCORE_VIEWDEF_MAX_FIELDS; i++) {
+    const GDEFCORE_ViewDef_Field * in = &def->fields[i];
+    struct Column * c = &f->col[f->count[G_COL]++];
+    failed |= take(f, &c->path, in->path, in->path_len, 1);
+    failed |= take(f, &c->label, in->label, in->label_len, 1);
+  }
+  for (i = 0; i < def->filter_count && i < GDEFCORE_VIEWDEF_MAX_FILTERS; i++) {
+    const GDEFCORE_ViewDef_Filter * in = &def->filters[i];
+    struct Filter * r;
+    if (in->condition == NULL) {
+      continue;
+    }
+    r = &f->filter[f->count[G_FILTER]++];
+    failed |= take(f, &r->condition, in->condition, in->condition_len, 0);
+    r->optional = in->optional != 0;
+  }
+  for (i = 0; i < def->sort_count && i < GDEFCORE_VIEWDEF_MAX_SORTS; i++) {
+    const GDEFCORE_ViewDef_Sort * in = &def->sorts[i];
+    struct Sort * s = &f->sort[f->count[G_SORT]++];
+    failed |= take(f, &s->name, in->name, in->name_len, 1);
+    failed |= take(f, &s->label, in->label, in->label_len, 1);
+    for (k = 0; k < in->key_count && k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
+      struct Key * key = &s->key[s->nkey++];
+      failed |= take(f, &key->path, in->keys[k].path, in->keys[k].path_len, 1);
+      key->descending = in->keys[k].descending != 0;
+    }
+  }
+  for (i = 0; i < def->arg_count && i < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
+    const GDEFCORE_ViewDef_Arg * in = &def->args[i];
+    struct Arg * a = &f->arg[f->count[G_ARG]++];
+    failed |= take(f, &a->name, in->name, in->name_len, 1);
+    a->source = in->source;
+    failed |= take(f, &a->value, in->value, in->value_len, 0);
+  }
+  return failed ? -1 : 0;
+}
+
+int gdefweb_viewform_unfit(const struct ViewForm * f) {
+  return f->unfit;
+}
+
+/* ---- from a posted body ----------------------------------------------------- */
+
+/* A row's index: digits with no leading zero, so one row has one spelling. */
+static int row_index(const char ** p, size_t * out) {
+  const char * s = *p;
+  size_t v = 0;
+  size_t n = 0;
+  while (s[n] >= '0' && s[n] <= '9' && n < 6) {
+    v = v * 10 + (size_t)(s[n] - '0');
+    n++;
+  }
+  if (n == 0 || (s[0] == '0' && n > 1) || (s[n] >= '0' && s[n] <= '9')) {
+    return -1;
+  }
+  *p = s + n;
+  *out = v;
+  return 0;
+}
+
+struct RowAction {
+  int op; /* 0 none, 'a' add, 'r' remove, 'u' up */
+  int group;
+  size_t at;
+};
+
+static struct RowAction row_action(const char * action) {
+  static const char * const kVerb[] = {"add-", "remove-", "up-"};
+  struct RowAction none = {0, 0, 0};
+  struct RowAction out = {0, 0, 0};
+  const char * p = action;
+  int v;
+  int g;
+  for (v = 0; v < 3 && strncmp(p, kVerb[v], strlen(kVerb[v])) != 0; v++) {
+  }
+  if (v == 3) {
+    return none;
+  }
+  p += strlen(kVerb[v]);
+  for (g = 0; g < G_COUNT && strncmp(p, kGroupName[g], strlen(kGroupName[g])) != 0; g++) {
+  }
+  if (g == G_COUNT) {
+    return none;
+  }
+  p += strlen(kGroupName[g]);
+  out.op = kVerb[v][0];
+  out.group = g;
+  if (out.op != 'a' && (*p++ != '-' || row_index(&p, &out.at) != 0)) {
+    return none;
+  }
+  return *p == '\0' ? out : none;
+}
+
+int gdefweb_viewform_row_action(const char * action) {
+  return row_action(action).op != 0;
+}
+
+/* How a pair's value is read. */
+enum Kind {
+  K_LINE,    /* a one-line input */
+  K_TEXT,    /* a text area: CR LF is read as LF */
+  K_CHECK,   /* a checkbox */
+  K_SOURCE,  /* the source of an argument */
+  K_IGNORED  /* the form's token and the button, read by the caller */
+};
+
+struct Slot {
+  int kind;
+  char ** text;
+  int * flag; /* a checkbox's; -1 until seen */
+};
+
+/* Where the pair called @p name goes; NULL, or why there is no place. */
+static const char * place(struct ViewForm * f, const char * name, struct Slot * slot,
+    int checks[], int * sources) {
+  const char * p = name;
+  size_t i = 0;
+  size_t k = 0;
+  int g;
+  slot->kind = K_LINE;
+  slot->text = NULL;
+  if (strcmp(name, "token") == 0 || strcmp(name, "do") == 0) {
+    slot->kind = K_IGNORED;
+    return NULL;
+  }
+  if (strcmp(name, "name") == 0) {
+    slot->text = &f->name;
+  } else if (strcmp(name, "type") == 0) {
+    slot->text = &f->type;
+  } else if (strcmp(name, "format") == 0) {
+    slot->text = &f->format_text;
+  } else if (strcmp(name, "template") == 0) {
+    slot->text = &f->tmpl;
+  } else if (strcmp(name, "limit") == 0) {
+    slot->text = &f->limit;
+  }
+  if (slot->text != NULL) {
+    return NULL;
+  }
+  for (g = 0; g < G_COUNT && strncmp(p, kGroupName[g], strlen(kGroupName[g])) != 0; g++) {
+  }
+  if (g == G_COUNT) {
+    return kNoPlace;
+  }
+  p += strlen(kGroupName[g]);
+  if (row_index(&p, &i) != 0 || *p++ != '_') {
+    return kNoPlace;
+  }
+  if (i >= kGroupCap[g]) {
+    return kPastCap;
+  }
+  if (g == G_COL) {
+    if (strcmp(p, "field") == 0) {
+      slot->text = &f->col[i].path;
+    } else if (strcmp(p, "label") == 0) {
+      slot->text = &f->col[i].label;
+    }
+  } else if (g == G_FILTER) {
+    if (strcmp(p, "condition") == 0) {
+      slot->kind = K_TEXT;
+      slot->text = &f->filter[i].condition;
+    } else if (strcmp(p, "optional") == 0) {
+      slot->kind = K_CHECK;
+      slot->flag = &checks[i];
+      return NULL;
+    }
+  } else if (g == G_SORT) {
+    if (strcmp(p, "name") == 0) {
+      slot->text = &f->sort[i].name;
+    } else if (strcmp(p, "label") == 0) {
+      slot->text = &f->sort[i].label;
+    } else if (strncmp(p, "key", 3) == 0) {
+      p += 3;
+      if (row_index(&p, &k) != 0 || *p++ != '_') {
+        return kNoPlace;
+      }
+      if (k >= GDEFCORE_VIEWDEF_MAX_SORT_KEYS) {
+        return kPastCap;
+      }
+      if (strcmp(p, "path") == 0) {
+        slot->text = &f->sort[i].key[k].path;
+      } else if (strcmp(p, "desc") == 0) {
+        slot->kind = K_CHECK;
+        slot->flag = &checks[GDEFCORE_VIEWDEF_MAX_FILTERS +
+                             i * GDEFCORE_VIEWDEF_MAX_SORT_KEYS + k];
+        return NULL;
+      }
+    }
+  } else if (strcmp(p, "name") == 0) {
+    slot->text = &f->arg[i].name;
+  } else if (strcmp(p, "value") == 0) {
+    slot->kind = K_TEXT;
+    slot->text = &f->arg[i].value;
+  } else if (strcmp(p, "source") == 0) {
+    slot->kind = K_SOURCE;
+    slot->flag = &sources[i];
+    return NULL;
+  }
+  return slot->text != NULL ? NULL : kNoPlace;
+}
+
+static int source_of(const char * s) {
+  int i;
+  for (i = 1; i <= 4; i++) {
+    if (strcmp(s, kSourceName[i]) == 0) {
+      return i;
+    }
+  }
+  return 0;
+}
+
+static int format_of(const char * s) {
+  int i;
+  for (i = 0; i < 3; i++) {
+    if (strcmp(s, kFormatName[i]) == 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/* A page size is digits: anything else would be read as a number it is not. */
+static int digits(const char * s) {
+  size_t i;
+  for (i = 0; s != NULL && s[i] >= '0' && s[i] <= '9'; i++) {
+  }
+  return s != NULL && i > 0 && s[i] == '\0';
+}
+
+/* The checkboxes and sources of a body, until the rows they belong to are
+ * known to be there. */
+struct Seen {
+  int checks[GDEFCORE_VIEWDEF_MAX_FILTERS +
+             GDEFCORE_VIEWDEF_MAX_SORTS * GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  int sources[GDEFCORE_VIEWDEF_MAX_ARGS];
+};
+
+/* One pair of the body. 0, or -1 for no memory. */
+static int read_pair(struct ViewForm * f, const char * pair, size_t n, struct Seen * seen,
+    const char ** refused, const char ** unsavable) {
+  const char * eq = (const char *)memchr(pair, '=', n);
+  const size_t key_n = eq == NULL ? n : (size_t)(eq - pair);
+  const size_t raw_n = eq == NULL ? 0 : n - key_n - 1;
+  char name[64];
+  size_t name_len = 0;
+  char * value;
+  size_t len = 0;
+  size_t i;
+  size_t at = 0;
+  struct Slot slot;
+  const char * why;
+  if (pct_decode(pair, key_n, name, sizeof name, &name_len) != 0 ||
+      memchr(name, '\0', name_len) != NULL) {
+    *refused = kNoPlace;
+    return 0;
+  }
+  memset(&slot, 0, sizeof slot);
+  why = place(f, name, &slot, seen->checks, seen->sources);
+  if (why != NULL) {
+    *refused = why;
+    return 0;
+  }
+  if (slot.kind == K_IGNORED) {
+    return 0;
+  }
+  value = (char *)gcu_allocator_malloc(f->alloc, raw_n + 1);
+  if (value == NULL) {
+    return -1;
+  }
+  if (pct_decode(eq == NULL ? "" : eq + 1, raw_n, value, raw_n + 1, &len) != 0) {
+    *refused = "a value does not decode";
+  } else if (memchr(value, '\0', len) != NULL) {
+    *refused = "a value holds a zero byte";
+  }
+  if (*refused != NULL) {
+    drop(f, value);
+    return 0;
+  }
+  if (slot.kind == K_CHECK || slot.kind == K_SOURCE) {
+    if (*slot.flag >= 0) {
+      *refused = kTwice;
+    } else {
+      *slot.flag = slot.kind == K_CHECK ? 1 : source_of(value);
+    }
+    drop(f, value);
+    return 0;
+  }
+  if (*slot.text != NULL) {
+    *refused = kTwice;
+    drop(f, value);
+    return 0;
+  }
+  if (slot.kind == K_TEXT) {
+    for (i = 0; i < len; i++) {
+      if (value[i] != '\r' || i + 1 >= len || value[i + 1] != '\n') {
+        value[at++] = value[i];
+      }
+    }
+    value[at] = '\0';
+  } else if (strpbrk(value, "\r\n") != NULL) {
+    *unsavable = "a value of one line holds a line break";
+  }
+  *slot.text = value;
+  return 0;
+}
+
+/* What of one row is there: nothing posted, posted with its texts empty, or
+ * something typed. */
+enum { ROW_ABSENT, ROW_BLANK, ROW_FILLED };
+
+static int row_state(const struct ViewForm * f, int g, size_t i) {
+  size_t k;
+  if (g == G_COL) {
+    const struct Column * c = &f->col[i];
+    if (c->path == NULL && c->label == NULL) {
+      return ROW_ABSENT;
+    }
+    return empty(c->path) && empty(c->label) ? ROW_BLANK : ROW_FILLED;
+  }
+  if (g == G_FILTER) {
+    if (f->filter[i].condition == NULL) {
+      return ROW_ABSENT;
+    }
+    return empty(f->filter[i].condition) ? ROW_BLANK : ROW_FILLED;
+  }
+  if (g == G_ARG) {
+    const struct Arg * a = &f->arg[i];
+    if (a->name == NULL && a->value == NULL) {
+      return ROW_ABSENT;
+    }
+    return empty(a->name) && empty(a->value) ? ROW_BLANK : ROW_FILLED;
+  }
+  {
+    const struct Sort * s = &f->sort[i];
+    int posted = s->name != NULL || s->label != NULL;
+    int filled = !empty(s->name) || !empty(s->label);
+    for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
+      posted |= s->key[k].path != NULL;
+      filled |= !empty(s->key[k].path);
+    }
+    return filled ? ROW_FILLED : (posted ? ROW_BLANK : ROW_ABSENT);
+  }
+}
+
+static void row_clear(struct ViewForm * f, int g, size_t i) {
+  if (g == G_COL) {
+    col_clear(f, &f->col[i]);
+  } else if (g == G_FILTER) {
+    filter_clear(f, &f->filter[i]);
+  } else if (g == G_SORT) {
+    sort_clear(f, &f->sort[i]);
+  } else {
+    arg_clear(f, &f->arg[i]);
+  }
+}
+
+static char * row_at(struct ViewForm * f, int g, size_t i, size_t * size) {
+  if (g == G_COL) {
+    *size = sizeof f->col[0];
+    return (char *)&f->col[i];
+  }
+  if (g == G_FILTER) {
+    *size = sizeof f->filter[0];
+    return (char *)&f->filter[i];
+  }
+  if (g == G_SORT) {
+    *size = sizeof f->sort[0];
+    return (char *)&f->sort[i];
+  }
+  *size = sizeof f->arg[0];
+  return (char *)&f->arg[i];
+}
+
+/* Move the row in slot @p from, which holds its texts, to the empty slot
+ * @p to, or exchange the two. */
+static void row_swap(struct ViewForm * f, int g, size_t from, size_t to) {
+  union {
+    struct Column col;
+    struct Filter filter;
+    struct Sort sort;
+    struct Arg arg;
+  } held;
+  size_t size = 0;
+  char * a = row_at(f, g, from, &size);
+  char * b = row_at(f, g, to, &size);
+  if (from != to) {
+    memcpy(&held, a, size);
+    memcpy(a, b, size);
+    memcpy(b, &held, size);
+  }
+}
+
+/* Close up a sort's keys: one with no path is none. */
+static void keys_settle(struct ViewForm * f, struct Sort * s) {
+  size_t k;
+  s->nkey = 0;
+  for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
+    if (empty(s->key[k].path)) {
+      drop(f, s->key[k].path);
+      s->key[k].path = NULL;
+      s->key[k].descending = 0;
+    } else if (k != s->nkey) {
+      s->key[s->nkey] = s->key[k];
+      s->key[k].path = NULL;
+      s->key[k].descending = 0;
+      s->nkey++;
+    } else {
+      s->nkey++;
+    }
+  }
+}
+
+/* Drop the empty rows of group @p g, apply @p action to it, and close up what
+ * is left. A button names the row by the index it was drawn with, which is the
+ * one it was posted with. */
+static void settle(struct ViewForm * f, int g, const struct RowAction * action) {
+  const int op = action->op != 0 && action->group == g ? action->op : 0;
+  size_t blank = 0;
+  size_t n = 0;
+  size_t moved = 0;
+  int found = 0;
+  size_t i;
+  for (i = 0; i < kGroupCap[g]; i++) {
+    const int state = row_state(f, g, i);
+    if (state != ROW_FILLED || (op == 'r' && i == action->at)) {
+      blank += state == ROW_BLANK;
+      row_clear(f, g, i);
+      continue;
+    }
+    if (i == action->at) {
+      moved = n;
+      found = 1;
+    }
+    row_swap(f, g, i, n);
+    n++;
+  }
+  f->count[g] = n;
+  /* Keep the empty rows the page had, and add one where asked. */
+  f->spare[g] = (blank > 0 ? blank : 1) + (op == 'a');
+  if (op == 'u' && found && moved > 0) {
+    row_swap(f, g, moved, moved - 1);
+  }
+}
+
+int gdefweb_viewform_from_body(struct ViewForm * f, const char * body, size_t body_len,
+    const char * action, const char ** refused, const char ** unsavable) {
+  const struct RowAction op = row_action(action);
+  struct Seen seen;
+  size_t i = 0;
+  size_t g;
+  *refused = NULL;
+  *unsavable = NULL;
+  /* All bits set: -1, not seen. */
+  memset(&seen, 0xff, sizeof seen);
+  while (i < body_len) {
+    const char * amp = (const char *)memchr(body + i, '&', body_len - i);
+    const size_t n = amp == NULL ? body_len - i : (size_t)(amp - (body + i));
+    if (n > 0 && read_pair(f, body + i, n, &seen, refused, unsavable) != 0) {
+      return -1;
+    }
+    if (*refused != NULL) {
+      return 0;
+    }
+    i += n + 1;
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FILTERS; i++) {
+    f->filter[i].optional = seen.checks[i] > 0;
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_SORTS; i++) {
+    for (g = 0; g < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; g++) {
+      f->sort[i].key[g].descending =
+          seen.checks[GDEFCORE_VIEWDEF_MAX_FILTERS + i * GDEFCORE_VIEWDEF_MAX_SORT_KEYS + g] >
+          0;
+    }
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
+    f->arg[i].source = seen.sources[i] > 0 ? seen.sources[i] : 0;
+  }
+  for (g = 0; g < G_COUNT; g++) {
+    settle(f, (int)g, &op);
+  }
+  for (i = 0; i < f->count[G_SORT]; i++) {
+    keys_settle(f, &f->sort[i]);
+  }
+  f->format = format_of(str(f->format_text));
+  if (f->format < 0) {
+    *unsavable = "the output is page, csv or json";
+  } else if (!digits(f->limit)) {
+    *unsavable = "the rows in a page are written in digits";
+  }
+  return 0;
+}
+
+/* ---- the definition ------------------------------------------------------- */
+
+/* A member the form leaves empty is NULL: the resolver tells one kind of row
+ * from another by the pointer. */
+static void member(const char ** p, size_t * n, const char * text) {
+  *p = empty(text) ? NULL : text;
+  *n = empty(text) ? 0 : strlen(text);
+}
+
+const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * f) {
+  size_t i;
+  size_t k;
+  GDEFCORE_ViewDef * def = &f->def;
+  memset(def, 0, sizeof *def);
+  memset(f->fields, 0, sizeof f->fields);
+  memset(f->filters, 0, sizeof f->filters);
+  memset(f->sorts, 0, sizeof f->sorts);
+  memset(f->keys, 0, sizeof f->keys);
+  memset(f->args, 0, sizeof f->args);
+  def->size = sizeof *def;
+  member(&def->name, &def->name_len, f->name);
+  member(&def->base, &def->base_len, f->type);
+  for (i = 0; i < f->count[G_COL]; i++) {
+    GDEFCORE_ViewDef_Field * out = &f->fields[i];
+    out->size = sizeof *out;
+    member(&out->path, &out->path_len, f->col[i].path);
+    member(&out->label, &out->label_len, f->col[i].label);
+  }
+  def->fields = f->fields;
+  def->field_count = f->count[G_COL];
+  for (i = 0; i < f->count[G_FILTER]; i++) {
+    GDEFCORE_ViewDef_Filter * out = &f->filters[i];
+    out->size = sizeof *out;
+    member(&out->condition, &out->condition_len, f->filter[i].condition);
+    out->optional = f->filter[i].optional;
+  }
+  def->filters = f->filters;
+  def->filter_count = f->count[G_FILTER];
+  for (i = 0; i < f->count[G_SORT]; i++) {
+    GDEFCORE_ViewDef_Sort * out = &f->sorts[i];
+    out->size = sizeof *out;
+    member(&out->name, &out->name_len, f->sort[i].name);
+    member(&out->label, &out->label_len, f->sort[i].label);
+    for (k = 0; k < f->sort[i].nkey; k++) {
+      GDEFCORE_ViewDef_SortKey * key = &f->keys[i][k];
+      key->size = sizeof *key;
+      member(&key->path, &key->path_len, f->sort[i].key[k].path);
+      key->descending = f->sort[i].key[k].descending;
+    }
+    out->keys = f->keys[i];
+    out->key_count = f->sort[i].nkey;
+  }
+  def->sorts = f->sorts;
+  def->sort_count = f->count[G_SORT];
+  for (i = 0; i < f->count[G_ARG]; i++) {
+    GDEFCORE_ViewDef_Arg * out = &f->args[i];
+    out->size = sizeof *out;
+    member(&out->name, &out->name_len, f->arg[i].name);
+    out->source = f->arg[i].source;
+    member(&out->value, &out->value_len, f->arg[i].value);
+  }
+  def->args = f->args;
+  def->arg_count = f->count[G_ARG];
+  def->format = f->format;
+  member(&def->template_name, &def->template_name_len, f->tmpl);
+  def->page_size = digits(f->limit) ? strtoull(f->limit, NULL, 10) : 0;
+  return def;
+}
+
+const char * gdefweb_viewform_name(const struct ViewForm * f) {
+  return str(f->name);
+}
+
+const char * gdefweb_viewform_type(const struct ViewForm * f) {
+  return str(f->type);
+}
+
+/* ---- drawing -------------------------------------------------------------- */
+
+static int esc(struct Page * page, const char * s) {
+  return page_esc(page, str(s), strlen(str(s)));
+}
+
+static int input(struct Page * page, const char * label, const char * name, const char * value,
+    int readonly) {
+  return page_str(page, "<label>") != 0 || esc(page, label) != 0 ||
+         page_str(page, " <input type=\"text\" name=\"") != 0 || esc(page, name) != 0 ||
+         page_str(page, "\" value=\"") != 0 || esc(page, value) != 0 ||
+         page_str(page, readonly ? "\" readonly></label> " : "\"></label> ");
+}
+
+/* The parser drops the line break that follows a text area's tag. */
+static int area(struct Page * page, const char * label, const char * name, const char * value,
+    const char * rows) {
+  return page_str(page, "<label>") != 0 || esc(page, label) != 0 ||
+         page_str(page, " <textarea name=\"") != 0 || esc(page, name) != 0 ||
+         page_str(page, "\" rows=\"") != 0 || page_str(page, rows) != 0 ||
+         page_str(page, "\" cols=\"60\">\n") != 0 || esc(page, value) != 0 ||
+         page_str(page, "</textarea></label> ");
+}
+
+static int checkbox(struct Page * page, const char * name, int on, const char * label) {
+  return page_str(page, "<label><input type=\"checkbox\" value=\"1\" name=\"") != 0 ||
+         esc(page, name) != 0 || page_str(page, on ? "\" checked> " : "\"> ") != 0 ||
+         esc(page, label) != 0 || page_str(page, "</label> ");
+}
+
+static int select_of(struct Page * page, const char * name, const char * const * options,
+    int first, int last, int current) {
+  int i;
+  if (page_str(page, "<select name=\"") != 0 || esc(page, name) != 0 ||
+      page_str(page, "\">") != 0) {
+    return -1;
+  }
+  for (i = first; i <= last; i++) {
+    if (page_str(page, "<option value=\"") != 0 || esc(page, options[i]) != 0 ||
+        page_str(page, i == current ? "\" selected>" : "\">") != 0 ||
+        esc(page, options[i]) != 0 || page_str(page, "</option>") != 0) {
+      return -1;
+    }
+  }
+  return page_str(page, "</select>");
+}
+
+static int button(struct Page * page, const char * action, const char * label) {
+  return page_str(page, "<button type=\"submit\" name=\"do\" value=\"") != 0 ||
+         esc(page, action) != 0 || page_str(page, "\">") != 0 || esc(page, label) != 0 ||
+         page_str(page, "</button> ");
+}
+
+/* A row's own buttons: none on an empty one. */
+static int row_buttons(struct Page * page, int g, size_t i, size_t count) {
+  char action[32];
+  if (i >= count) {
+    return 0;
+  }
+  if (i > 0) {
+    snprintf(action, sizeof action, "up-%s-%zu", kGroupName[g], i);
+    if (button(page, action, "Move up") != 0) {
+      return -1;
+    }
+  }
+  snprintf(action, sizeof action, "remove-%s-%zu", kGroupName[g], i);
+  return button(page, action, "Remove");
+}
+
+/* The rows of a group to draw: those it holds, and its empty ones within the
+ * cap. */
+static size_t drawn(const struct ViewForm * f, int g) {
+  const size_t room = kGroupCap[g] - f->count[g];
+  return f->count[g] + (f->spare[g] < room ? f->spare[g] : room);
+}
+
+static int add_button(struct Page * page, const struct ViewForm * f, int g, const char * label) {
+  char action[32];
+  if (f->count[g] >= kGroupCap[g]) {
+    return 0;
+  }
+  snprintf(action, sizeof action, "add-%s", kGroupName[g]);
+  return page_str(page, "<p>") != 0 || button(page, action, label) != 0 ||
+         page_str(page, "</p>") != 0;
+}
+
+static int draw_columns(struct Page * page, const struct ViewForm * f) {
+  size_t i;
+  char key[32];
+  if (page_str(page, "<h2>Columns</h2>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_COL); i++) {
+    snprintf(key, sizeof key, "col%zu_field", i);
+    if (page_str(page, "<p>") != 0 || input(page, "Path", key, f->col[i].path, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "col%zu_label", i);
+    if (input(page, "Heading", key, f->col[i].label, 0) != 0 ||
+        row_buttons(page, G_COL, i, f->count[G_COL]) != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  return add_button(page, f, G_COL, "Add column");
+}
+
+static int draw_filters(struct Page * page, const struct ViewForm * f) {
+  size_t i;
+  char key[32];
+  if (page_str(page, "<h2>Which entries</h2><p>Every filter holds. A condition is written as "
+                     "the condition language does: <code>(and (= field.kind \"news\") "
+                     "(= field.author $who))</code>. An argument is <code>$name</code> and is "
+                     "declared below.</p>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_FILTER); i++) {
+    const struct Filter * r = &f->filter[i];
+    snprintf(key, sizeof key, "filter%zu_condition", i);
+    if (page_str(page, "<p>") != 0 || area(page, "Condition", key, r->condition, "3") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "filter%zu_optional", i);
+    if (checkbox(page, key, r->optional,
+            "Optional: dropped when an argument it uses has no value") != 0 ||
+        (!r->optional && strcmp(str(r->condition), kPublished) == 0 &&
+            page_str(page, "<em>The published filter: only published entries are listed.</em> ") !=
+                0) ||
+        row_buttons(page, G_FILTER, i, f->count[G_FILTER]) != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  return add_button(page, f, G_FILTER, "Add filter");
+}
+
+static int draw_sorts(struct Page * page, const struct ViewForm * f) {
+  size_t i;
+  size_t k;
+  char key[32];
+  if (page_str(page, "<h2>Sorts offered</h2><p>The first is the default.</p>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_SORT); i++) {
+    const struct Sort * s = &f->sort[i];
+    const size_t nkey = s->nkey < GDEFCORE_VIEWDEF_MAX_SORT_KEYS ? s->nkey + 1 : s->nkey;
+    snprintf(key, sizeof key, "sort%zu_name", i);
+    if (page_str(page, "<fieldset><p>") != 0 || input(page, "Sort name", key, s->name, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "sort%zu_label", i);
+    if (input(page, "Label", key, s->label, 0) != 0 ||
+        row_buttons(page, G_SORT, i, f->count[G_SORT]) != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+    for (k = 0; k < nkey; k++) {
+      snprintf(key, sizeof key, "sort%zu_key%zu_path", i, k);
+      if (page_str(page, "<p>") != 0 ||
+          input(page, k == 0 ? "By" : "Then by", key, s->key[k].path, 0) != 0) {
+        return -1;
+      }
+      snprintf(key, sizeof key, "sort%zu_key%zu_desc", i, k);
+      if (checkbox(page, key, s->key[k].descending, "Descending") != 0 ||
+          page_str(page, "</p>") != 0) {
+        return -1;
+      }
+    }
+    if (page_str(page, "</fieldset>") != 0) {
+      return -1;
+    }
+  }
+  return add_button(page, f, G_SORT, "Add sort");
+}
+
+static int draw_args(struct Page * page, const struct ViewForm * f) {
+  size_t i;
+  char key[32];
+  if (page_str(page, "<h2>Arguments</h2>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_ARG); i++) {
+    const struct Arg * a = &f->arg[i];
+    /* An empty row offers the first source. */
+    const int source = i >= f->count[G_ARG] ? GDEFCORE_VIEW_SOURCE_URL : a->source;
+    snprintf(key, sizeof key, "arg%zu_name", i);
+    if (page_str(page, "<p>") != 0 || input(page, "Name", key, a->name, 0) != 0 ||
+        page_str(page, "<label>Source ") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "arg%zu_source", i);
+    if (select_of(page, key, kSourceName, 1, 4, source) != 0 ||
+        page_str(page, "</label> ") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "arg%zu_value", i);
+    if (area(page, "Value or default", key, a->value, "1") != 0 ||
+        row_buttons(page, G_ARG, i, f->count[G_ARG]) != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  return add_button(page, f, G_ARG, "Add argument");
+}
+
+int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, int named) {
+  const int format = f->format < 0 || f->format > 2 ? 0 : f->format;
+  if (page_str(page, "<p>") != 0 || input(page, "Name", "name", f->name, named) != 0 ||
+      page_str(page, "</p><p>") != 0 || input(page, "Type", "type", f->type, 0) != 0 ||
+      page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_filters(page, f) != 0 ||
+      draw_sorts(page, f) != 0 || draw_args(page, f) != 0 ||
+      page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||
+      select_of(page, "format", kFormatName, 0, 2, format) != 0 ||
+      page_str(page, "</label></p><p>") != 0 ||
+      input(page, "Template (empty for view-table)", "template", f->tmpl, 0) != 0 ||
+      page_str(page, "</p><p>") != 0 ||
+      input(page, "Rows in a page", "limit", f->limit, 0) != 0 || page_str(page, "</p>") != 0) {
+    return -1;
+  }
+  return 0;
+}
