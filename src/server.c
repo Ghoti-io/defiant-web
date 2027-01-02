@@ -1346,12 +1346,12 @@ static void in_free(const GDEFWEB_Allocator * alloc, struct InReq * in) {
   memset(in, 0, sizeof *in);
 }
 
-/* Whether the head of a post carries the session of one who may open the views
- * pages of the site it asks for. Only such a post may hold as much as a view
- * does: anyone else is held to a form's size before a byte of it is kept. A
- * question that cannot be answered is a no. */
-static int may_post_views(GDEFWEB_Server * server, const char * peer_addr,
-    const GHTTP_Request * head) {
+/* Whether the head of a post carries the session of one who may open the admin
+ * page @p path, of the route @p route, on the site it asks for. Only such a post
+ * may hold more than a form does: anyone else is held to a form's size before a
+ * byte of it is kept. A question that cannot be answered is a no. */
+static int may_post_large(GDEFWEB_Server * server, const char * peer_addr,
+    const GHTTP_Request * head, const char * path, const char * route) {
   const GHTTP_Headers * headers = ghttp_request_headers_const(head);
   char * host = copy_header(server->alloc, headers, "Host");
   char * forwarded = copy_header(server->alloc, headers, "X-Forwarded-Host");
@@ -1410,7 +1410,7 @@ static int may_post_views(GDEFWEB_Server * server, const char * peer_addr,
           gdefweb_admin_authenticated(catalog, request, keyring, server->root,
               sizeof server->root, session)) {
         GDEFCORE_Routes * routes = gdefweb_nav_open(catalog);
-        may = gdefweb_nav_follows(routes, request, "/admin/views", "core.admin-views");
+        may = gdefweb_nav_follows(routes, request, path, route);
         gdefweb_nav_close(routes);
       }
     }
@@ -1493,7 +1493,7 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, const char *
         ghttp_parser_body(parser, &data, &len);
         if (!cap_decided) {
           /* Only a file posted to its own page, or a view's form, may hold more
-           * than a form does. */
+           * than a form does, and only from one who may open that page. */
           const GHTTP_Request * head_req = ghttp_parser_request(parser);
           const char * head_path = NULL;
           size_t head_path_len = 0;
@@ -1505,13 +1505,16 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, const char *
                   &head_query_len) == GHTTP_OK &&
               head_path_len == sizeof "/admin/files" - 1 &&
               memcmp(head_path, "/admin/files", head_path_len) == 0 &&
+              may_post_large(server, peer_addr, head_req, "/admin/files",
+                  "core.admin-files") &&
               gdefweb_files_body_cap() > body_cap) {
             body_cap = gdefweb_files_body_cap();
           }
           if (head_req != NULL && strcmp(ghttp_request_method(head_req), "POST") == 0 &&
               head_path != NULL && head_path_len > sizeof "/admin/views/" - 1 &&
               memcmp(head_path, "/admin/views/", sizeof "/admin/views/" - 1) == 0 &&
-              may_post_views(server, peer_addr, head_req)) {
+              may_post_large(server, peer_addr, head_req, "/admin/views",
+                  "core.admin-views")) {
             body_cap = kViewsBodyCap;
           }
         }

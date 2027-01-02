@@ -515,8 +515,10 @@ plant editor-takes-a-handler $V testViews \
 PLANT_NEED_TEXT='no session'
 plant stranger-given-room src/server.c testViews \
   'ViewsAdmin.APostOfAStrangersSizeIsHeldToAForms' \
-  '              may_post_views(server, peer_addr, head_req)) {' \
-  '              (may_post_views(server, peer_addr, head_req) || 1)) {'
+  '              may_post_large(server, peer_addr, head_req, "/admin/views",
+                  "core.admin-views")) {' \
+  '              (may_post_large(server, peer_addr, head_req, "/admin/views",
+                  "core.admin-views") || 1)) {'
 
 # A post whose token does not check is redrawn with a good one.
 PLANT_NEED_TEXT='a redraw that can be saved'

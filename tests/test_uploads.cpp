@@ -471,6 +471,26 @@ TEST_F(Uploads, OnlyAFilePostedToItsOwnPageMayCarryMoreThanAFormDoes) {
   EXPECT_EQ(1u, StoredFiles());
 }
 
+/* The room for a file is given to one signed in who may open the page, and to
+ * no one else: any other post is held to the size of a form before it is kept. */
+TEST_F(Uploads, APostOfAStrangersSizeIsHeldToAForms) {
+  Open();
+  policy_.max_bytes = 200000;
+  ASSERT_EQ(GDEFWEB_OK, gdefweb_uploads_bind(gdefweb_blob_dir_store(blobs_), &policy_));
+  const std::string reader = Person("reader", false);
+  const std::string outsider = Person("outsider", true, false);
+  const std::string body = Part("token", "", "", "x") +
+                           Part("file", "big.png", "image/png", std::string(66u * 1024u, 'a')) +
+                           "--BOUNDARY--\r\n";
+  EXPECT_EQ(303, PostMultipart(body, ada_).status);
+  EXPECT_EQ(303, PostMultipart(body, reader).status) << "may open the page";
+  EXPECT_EQ(400, PostMultipart(body, outsider).status) << "no admin area";
+  EXPECT_EQ(400, PostMultipart(body, "").status) << "no session";
+  EXPECT_EQ(400, PostMultipart(body, "Cookie: session=not-a-session\r\n").status)
+      << "a cookie that signs no one in";
+  EXPECT_EQ(0u, StoredFiles());
+}
+
 TEST_F(Uploads, AFormWithNoTokenOrAnotherPersonsTokenStoresNothing) {
   Open();
   std::string other = Person("grace", true);

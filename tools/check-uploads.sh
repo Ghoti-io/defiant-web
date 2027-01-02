@@ -50,6 +50,7 @@ T_PERM='Uploads.APersonWhoMayNotUploadIsToldWhatAPageThatIsNotThereIsTold'
 T_OFF='Uploads.UploadsAreOffUntilTheyAreBoundAndStaySoWhenUnbound'
 T_DIR='Uploads.TheDirectoryStoreKeepsATenantsBytesApartAndNeverLeavesItsRoot'
 T_CAP='Uploads.OnlyAFilePostedToItsOwnPageMayCarryMoreThanAFormDoes'
+T_STRANGER='Uploads.APostOfAStrangersSizeIsHeldToAForms'
 
 PLANT_NEED_TEXT='a part with no name'
 plant part-without-a-name-allowed $M testUploads "$T_BAD" \
@@ -174,6 +175,14 @@ plant every-route-may-carry-a-file $S testUploads "$T_CAP" \
   '              head_path_len == sizeof "/admin/files" - 1 &&
               memcmp(head_path, "/admin/files", head_path_len) == 0 &&' \
   '              1 &&'
+
+# A stranger's post is given room for a file.
+PLANT_NEED_TEXT='no session'
+plant stranger-given-room-for-a-file $S testUploads "$T_STRANGER" \
+  '              may_post_large(server, peer_addr, head_req, "/admin/files",
+                  "core.admin-files") &&' \
+  '              (may_post_large(server, peer_addr, head_req, "/admin/files",
+                  "core.admin-files") || 1) &&'
 
 PLANT_NEED_TEXT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 plant digest-not-hex-allowed $B testUploads "$T_DIR" \

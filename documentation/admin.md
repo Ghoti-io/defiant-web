@@ -93,7 +93,9 @@ language, and only to whoever may read that post. The built-in `core.` types are
 for translations.
 
 `/admin/files` takes uploads, and `/files/<id>/<name>` gives one to a visitor
-who may have it. Uploads are off until the host calls `gdefweb_uploads_bind()`
+who may have it. A post to `/admin/files` may hold as much as the upload policy
+allows only from someone signed in who may open the page; anyone else's is held
+to the size of any form. Uploads are off until the host calls `gdefweb_uploads_bind()`
 ([`uploads.h`](../include/ghoti.io/defiant-web/uploads.h)), and the `defiant`
 program does not call it.
 
