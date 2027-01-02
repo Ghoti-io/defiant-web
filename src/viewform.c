@@ -93,11 +93,24 @@ struct Arg {
   char * value;
 };
 
-enum Group { G_COL, G_LIST, G_FILTER, G_SORT, G_ARG, G_COUNT };
+/* A path rule: how one path of the view is checked. */
+struct Rule {
+  char * path;
+  int unchecked;
+  int unpublished;
+};
 
-static const char * const kGroupName[G_COUNT] = {"col", "list", "filter", "sort", "arg"};
+struct Action {
+  char * name;
+};
+
+enum Group { G_COL, G_LIST, G_FILTER, G_SORT, G_ARG, G_RULE, G_ACTION, G_COUNT };
+
+static const char * const kGroupName[G_COUNT] = {"col", "list", "filter", "sort", "arg", "rule",
+    "action"};
 static const size_t kGroupCap[G_COUNT] = {GDEFCORE_VIEWDEF_MAX_FIELDS, GDEFCORE_VIEWDEF_MAX_LISTS,
-    GDEFCORE_VIEWDEF_MAX_FILTERS, GDEFCORE_VIEWDEF_MAX_SORTS, GDEFCORE_VIEWDEF_MAX_ARGS};
+    GDEFCORE_VIEWDEF_MAX_FILTERS, GDEFCORE_VIEWDEF_MAX_SORTS, GDEFCORE_VIEWDEF_MAX_ARGS,
+    GDEFCORE_VIEWDEF_MAX_RULES, GDEFCORE_VIEWDEF_MAX_ACTIONS};
 
 struct ViewForm {
   const GDEFWEB_Allocator * alloc;
@@ -107,11 +120,19 @@ struct ViewForm {
   char * tmpl;
   char * limit;
   int format; /* -1 for one the core does not have */
+  int unchecked; /* access checks off for the whole view */
+  char * permission;
+  /* What a save that turns checks off was shown, and the name typed back.
+   * Neither is part of the definition. */
+  char * confirm_lines;
+  char * confirm_name;
   struct Column col[GDEFCORE_VIEWDEF_MAX_FIELDS];
   struct List list[GDEFCORE_VIEWDEF_MAX_LISTS];
   struct Filter filter[GDEFCORE_VIEWDEF_MAX_FILTERS];
   struct Sort sort[GDEFCORE_VIEWDEF_MAX_SORTS];
   struct Arg arg[GDEFCORE_VIEWDEF_MAX_ARGS];
+  struct Rule rule[GDEFCORE_VIEWDEF_MAX_RULES];
+  struct Action act[GDEFCORE_VIEWDEF_MAX_ACTIONS];
   size_t count[G_COUNT];
   size_t spare[G_COUNT]; /* empty rows to draw below them */
   int unfit;
@@ -126,6 +147,8 @@ struct ViewForm {
   GDEFCORE_ViewDef_Sort sorts[GDEFCORE_VIEWDEF_MAX_SORTS];
   GDEFCORE_ViewDef_SortKey keys[GDEFCORE_VIEWDEF_MAX_SORTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
   GDEFCORE_ViewDef_Arg args[GDEFCORE_VIEWDEF_MAX_ARGS];
+  GDEFCORE_ViewDef_PathRule rules[GDEFCORE_VIEWDEF_MAX_RULES];
+  GDEFCORE_ViewDef_Action actions[GDEFCORE_VIEWDEF_MAX_ACTIONS];
 };
 
 /* ---- texts ---------------------------------------------------------------- */
@@ -203,6 +226,16 @@ static void arg_clear(struct ViewForm * f, struct Arg * a) {
   memset(a, 0, sizeof *a);
 }
 
+static void rule_clear(struct ViewForm * f, struct Rule * r) {
+  drop(f, r->path);
+  memset(r, 0, sizeof *r);
+}
+
+static void action_clear(struct ViewForm * f, struct Action * a) {
+  drop(f, a->name);
+  memset(a, 0, sizeof *a);
+}
+
 struct ViewForm * gdefweb_viewform_create(const GDEFWEB_Allocator * alloc) {
   struct ViewForm * f = (struct ViewForm *)gcu_allocator_malloc(alloc, sizeof *f);
   size_t g;
@@ -227,6 +260,15 @@ void gdefweb_viewform_destroy(struct ViewForm * f) {
   drop(f, f->format_text);
   drop(f, f->tmpl);
   drop(f, f->limit);
+  drop(f, f->permission);
+  drop(f, f->confirm_lines);
+  drop(f, f->confirm_name);
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_RULES; i++) {
+    rule_clear(f, &f->rule[i]);
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_ACTIONS; i++) {
+    action_clear(f, &f->act[i]);
+  }
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FIELDS; i++) {
     col_clear(f, &f->col[i]);
   }
@@ -337,6 +379,20 @@ int gdefweb_viewform_from_def(struct ViewForm * f, const GDEFCORE_ViewDef * def)
     a->source = in->source;
     failed |= take(f, &a->value, in->value, in->value_len, 0);
   }
+  f->unchecked = def->unchecked != 0;
+  failed |= take(f, &f->permission, def->permission, def->permission_len, 1);
+  for (i = 0; i < def->rule_count && i < GDEFCORE_VIEWDEF_MAX_RULES; i++) {
+    const GDEFCORE_ViewDef_PathRule * in = &def->rules[i];
+    struct Rule * r = &f->rule[f->count[G_RULE]++];
+    failed |= take(f, &r->path, in->path, in->path_len, 1);
+    r->unchecked = in->unchecked != 0;
+    r->unpublished = in->unpublished != 0;
+  }
+  for (i = 0; i < def->action_count && i < GDEFCORE_VIEWDEF_MAX_ACTIONS; i++) {
+    const GDEFCORE_ViewDef_Action * in = &def->actions[i];
+    struct Action * a = &f->act[f->count[G_ACTION]++];
+    failed |= take(f, &a->name, in->name, in->name_len, 1);
+  }
   return failed ? -1 : 0;
 }
 
@@ -423,6 +479,9 @@ struct Seen {
   int list_desc[GDEFCORE_VIEWDEF_MAX_LISTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
   int sort_desc[GDEFCORE_VIEWDEF_MAX_SORTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
   int sources[GDEFCORE_VIEWDEF_MAX_ARGS];
+  int unchecked;
+  int rule_unchecked[GDEFCORE_VIEWDEF_MAX_RULES];
+  int rule_unpublished[GDEFCORE_VIEWDEF_MAX_RULES];
 };
 
 /* What follows a row's `<group><i>_`, when it is `<part><k>_<rest>` with @p k
@@ -533,6 +592,16 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
     slot->text = &f->tmpl;
   } else if (strcmp(name, "limit") == 0) {
     slot->text = &f->limit;
+  } else if (strcmp(name, "permission") == 0) {
+    slot->text = &f->permission;
+  } else if (strcmp(name, "confirm_name") == 0) {
+    slot->text = &f->confirm_name;
+  } else if (strcmp(name, "confirm_lines") == 0) {
+    slot->kind = K_TEXT;
+    slot->text = &f->confirm_lines;
+  } else if (strcmp(name, "unchecked") == 0) {
+    checked(slot, &seen->unchecked);
+    return NULL;
   }
   if (slot->text != NULL) {
     return NULL;
@@ -559,6 +628,20 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
     return place_list(f, i, p, seen, slot);
   } else if (g == G_FILTER) {
     return place_filter(f, i, p, seen, slot);
+  } else if (g == G_RULE) {
+    if (strcmp(p, "path") == 0) {
+      slot->text = &f->rule[i].path;
+    } else if (strcmp(p, "unchecked") == 0) {
+      checked(slot, &seen->rule_unchecked[i]);
+      return NULL;
+    } else if (strcmp(p, "unpublished") == 0) {
+      checked(slot, &seen->rule_unpublished[i]);
+      return NULL;
+    }
+  } else if (g == G_ACTION) {
+    if (strcmp(p, "name") == 0) {
+      slot->text = &f->act[i].name;
+    }
   } else if (g == G_SORT) {
     if (strcmp(p, "name") == 0) {
       slot->text = &f->sort[i].name;
@@ -711,6 +794,13 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
     }
     return filled ? ROW_FILLED : (posted ? ROW_BLANK : ROW_ABSENT);
   }
+  if (g == G_RULE || g == G_ACTION) {
+    const char * text = g == G_RULE ? f->rule[i].path : f->act[i].name;
+    if (text == NULL) {
+      return ROW_ABSENT;
+    }
+    return empty(text) ? ROW_BLANK : ROW_FILLED;
+  }
   if (g == G_ARG) {
     const struct Arg * a = &f->arg[i];
     if (a->name == NULL && a->value == NULL) {
@@ -739,6 +829,10 @@ static void row_clear(struct ViewForm * f, int g, size_t i) {
     filter_clear(f, &f->filter[i]);
   } else if (g == G_SORT) {
     sort_clear(f, &f->sort[i]);
+  } else if (g == G_RULE) {
+    rule_clear(f, &f->rule[i]);
+  } else if (g == G_ACTION) {
+    action_clear(f, &f->act[i]);
   } else {
     arg_clear(f, &f->arg[i]);
   }
@@ -761,6 +855,14 @@ static char * row_at(struct ViewForm * f, int g, size_t i, size_t * size) {
     *size = sizeof f->sort[0];
     return (char *)&f->sort[i];
   }
+  if (g == G_RULE) {
+    *size = sizeof f->rule[0];
+    return (char *)&f->rule[i];
+  }
+  if (g == G_ACTION) {
+    *size = sizeof f->act[0];
+    return (char *)&f->act[i];
+  }
   *size = sizeof f->arg[0];
   return (char *)&f->arg[i];
 }
@@ -774,6 +876,8 @@ static void row_swap(struct ViewForm * f, int g, size_t from, size_t to) {
     struct Filter filter;
     struct Sort sort;
     struct Arg arg;
+    struct Rule rule;
+    struct Action act;
   } held;
   size_t size = 0;
   char * a = row_at(f, g, from, &size);
@@ -985,6 +1089,12 @@ int gdefweb_viewform_from_body(struct ViewForm * f, const char * body, size_t bo
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
     f->arg[i].source = seen.sources[i] > 0 ? seen.sources[i] : 0;
   }
+  f->unchecked = seen.unchecked > 0;
+  /* Set before the rows are closed up, so that each box goes with its row. */
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_RULES; i++) {
+    f->rule[i].unchecked = seen.rule_unchecked[i] > 0;
+    f->rule[i].unpublished = seen.rule_unpublished[i] > 0;
+  }
   for (g = 0; g < G_COUNT; g++) {
     settle(f, (int)g, &op);
   }
@@ -1033,6 +1143,8 @@ const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * f) {
   memset(f->sorts, 0, sizeof f->sorts);
   memset(f->keys, 0, sizeof f->keys);
   memset(f->args, 0, sizeof f->args);
+  memset(f->rules, 0, sizeof f->rules);
+  memset(f->actions, 0, sizeof f->actions);
   def->size = sizeof *def;
   member(&def->name, &def->name_len, f->name);
   member(&def->base, &def->base_len, f->type);
@@ -1106,6 +1218,24 @@ const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * f) {
   }
   def->args = f->args;
   def->arg_count = f->count[G_ARG];
+  for (i = 0; i < f->count[G_RULE]; i++) {
+    GDEFCORE_ViewDef_PathRule * out = &f->rules[i];
+    out->size = sizeof *out;
+    member(&out->path, &out->path_len, f->rule[i].path);
+    out->unchecked = f->rule[i].unchecked;
+    out->unpublished = f->rule[i].unpublished;
+  }
+  def->rules = f->rules;
+  def->rule_count = f->count[G_RULE];
+  def->unchecked = f->unchecked;
+  member(&def->permission, &def->permission_len, f->permission);
+  for (i = 0; i < f->count[G_ACTION]; i++) {
+    GDEFCORE_ViewDef_Action * out = &f->actions[i];
+    out->size = sizeof *out;
+    member(&out->name, &out->name_len, f->act[i].name);
+  }
+  def->actions = f->actions;
+  def->action_count = f->count[G_ACTION];
   def->format = f->format;
   member(&def->template_name, &def->template_name_len, f->tmpl);
   def->page_size = digits(f->limit) ? strtoull(f->limit, NULL, 10) : 0;
@@ -1118,6 +1248,14 @@ const char * gdefweb_viewform_name(const struct ViewForm * f) {
 
 const char * gdefweb_viewform_type(const struct ViewForm * f) {
   return str(f->type);
+}
+
+const char * gdefweb_viewform_confirm_lines(const struct ViewForm * f) {
+  return str(f->confirm_lines);
+}
+
+const char * gdefweb_viewform_confirm_name(const struct ViewForm * f) {
+  return str(f->confirm_name);
 }
 
 /* ---- drawing -------------------------------------------------------------- */
@@ -1392,12 +1530,57 @@ static int draw_args(struct Page * page, const struct ViewForm * f) {
   return add_button(page, f, G_ARG, "Add argument");
 }
 
+static int draw_access(struct Page * page, const struct ViewForm * f) {
+  size_t i;
+  char key[32];
+  if (page_str(page, "<h2>Who sees what</h2><p>A reader sees only what their permissions let "
+                     "them, unless checks are off here. Turning them off takes the permission "
+                     "<code>" GDEFCORE_VIEW_UNCHECKED "</code>, and a save that does asks to be "
+                     "confirmed.</p><p>") != 0 ||
+      checkbox(page, "unchecked", f->unchecked, "Access checks off for the whole view") != 0 ||
+      page_str(page, "</p><p>") != 0 ||
+      input(page, "Permission needed to run it (an action; empty for none)", "permission",
+          f->permission, 0) != 0 ||
+      page_str(page, "</p><h3>Path rules</h3>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_RULE); i++) {
+    const struct Rule * r = &f->rule[i];
+    snprintf(key, sizeof key, "rule%zu_path", i);
+    if (page_str(page, "<p>") != 0 || input(page, "Path", key, r->path, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "rule%zu_unchecked", i);
+    if (checkbox(page, key, r->unchecked, "Access checks off") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "rule%zu_unpublished", i);
+    if (checkbox(page, key, r->unpublished, "Records need not be published") != 0 ||
+        row_buttons(page, G_RULE, i, f->count[G_RULE]) != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  if (add_button(page, f, G_RULE, "Add path rule") != 0 ||
+      page_str(page, "<h3>Actions</h3><p>A run says of each row whether the reader may do "
+                     "these.</p>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_ACTION); i++) {
+    snprintf(key, sizeof key, "action%zu_name", i);
+    if (page_str(page, "<p>") != 0 || input(page, "Action", key, f->act[i].name, 0) != 0 ||
+        row_buttons(page, G_ACTION, i, f->count[G_ACTION]) != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  return add_button(page, f, G_ACTION, "Add action");
+}
+
 int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, int named) {
   const int format = f->format < 0 || f->format > 2 ? 0 : f->format;
   if (page_str(page, "<p>") != 0 || input(page, "Name", "name", f->name, named) != 0 ||
       page_str(page, "</p><p>") != 0 || input(page, "Type", "type", f->type, 0) != 0 ||
       page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_lists(page, f) != 0 || draw_filters(page, f) != 0 ||
-      draw_sorts(page, f) != 0 || draw_args(page, f) != 0 ||
+      draw_sorts(page, f) != 0 || draw_args(page, f) != 0 || draw_access(page, f) != 0 ||
       page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||
       select_of(page, "format", kFormatName, 0, 2, format) != 0 ||
       page_str(page, "</label></p><p>") != 0 ||

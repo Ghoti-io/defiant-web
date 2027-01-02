@@ -307,7 +307,8 @@ Submitted Submit(const std::string & page, const std::string & button, const Fie
           out.pairs.push_back({name, "1"});
         }
       } else {
-        take(name, Attr(tag, "value"), false);
+        /* A hidden value keeps its line breaks, which are posted as CR LF. */
+        take(name, Attr(tag, "value"), Attr(tag, "type") == "hidden");
       }
     } else if (tag.compare(0, 10, "<textarea ") == 0) {
       std::string value = form.substr(end + 1, form.find("</textarea>", end) - end - 1);
@@ -644,7 +645,14 @@ class ViewsAdmin : public Edge {
     const uint64_t version = Version(name);
     const Reply edit = Get(path.c_str(), ada_);
     ASSERT_TRUE(Has(edit.body, "value=\"save\"")) << name << " is read-only: " << edit.body;
-    const Reply saved = Press(edit.body, "save", ada_);
+    Reply saved = Press(edit.body, "save", ada_);
+    if (was != NULL && ChecksOff(was)) {
+      ASSERT_TRUE(Asks(saved)) << name << saved.body;
+      EXPECT_EQ(version, Version(name)) << name << ": nothing before it is confirmed";
+      saved = Press(saved.body, "save", ada_, {{"confirm_name", name}});
+    } else {
+      EXPECT_FALSE(Has(saved.body, "confirm_lines")) << name << saved.body;
+    }
     ASSERT_EQ(303, saved.status) << name << saved.body;
     EXPECT_NE(version, Version(name)) << name;
     GDEFCORE_ViewDef * is = Definition(name);
@@ -663,9 +671,27 @@ class ViewsAdmin : public Edge {
     const char * why = gdefcore_changeset_refusal(cs, &n);
     ASSERT_EQ(GDEFCORE_OK, rc) << std::string(def.name, def.name_len) << ": "
                                << std::string(why ? why : "", n);
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.viewdef", 12));
+    char * confirm = NULL;
+    size_t confirm_n = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_confirmation(cs, &confirm, &confirm_n));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, confirm, confirm_n));
+    gdefcore_text_free(catalog, confirm);
     gdefcore_changeset_destroy(cs);
     gdefcore_catalog_destroy(catalog);
+  }
+
+  static bool ChecksOff(const GDEFCORE_ViewDef * def) {
+    bool off = def->unchecked != 0;
+    for (size_t i = 0; i < def->rule_count; i++) {
+      off = off || def->rules[i].unchecked != 0;
+    }
+    return off;
+  }
+
+  /* A page that asks to confirm a save with checks off. */
+  static bool Asks(const Reply & r) {
+    return r.status == 200 && Has(r.body, "name=\"confirm_lines\"") &&
+           Has(r.body, "name=\"confirm_name\"");
   }
 
   /* A code-built view of recipes, saved as the system would. */
@@ -1523,11 +1549,13 @@ TEST_F(ViewsAdmin, AHostileValueIsInertInThePageThePreviewTheListAndTheFormats) 
       {"sort0_key0_path", "\"><script>k"}, {"arg0_name", "\"><script>a"},
       {"arg0_value", "</textarea><script>v"}, {"template", "\"><script>t"},
       {"list0_path", "\"><script>p"}, {"list0_trim", "</textarea><script>r"},
-      {"filter2_name", "\"><script>f"}}));
+      {"filter2_name", "\"><script>f"}, {"permission", "\"><script>q"},
+      {"rule0_path", "\"><script>u"}, {"action0_name", "\"><script>x"}}));
   EXPECT_TRUE(Has(hostile_cond.body, "Not saved: ")) << hostile_cond.body;
   EXPECT_TRUE(Has(hostile_cond.body, "&lt;/textarea&gt;&lt;script&gt;v")) << "typed text is kept";
   for (const char * raw : {"<script>l", "<script>c", "<script>n", "<script>s", "<script>k",
-           "<script>a", "<script>v", "<script>t", "<script>p", "<script>r", "<script>f"}) {
+           "<script>a", "<script>v", "<script>t", "<script>p", "<script>r", "<script>f",
+           "<script>q", "<script>u", "<script>x"}) {
     EXPECT_FALSE(Has(hostile_cond.body, raw)) << raw << " comes back escaped";
   }
   /* The list template, a CSV and a JSON of the same rows. */
@@ -1737,57 +1765,22 @@ TEST_F(ViewsAdmin, APreviewRunsAsTheEditorAndSaysWhyABrokenViewDoesNotRun) {
   EXPECT_FALSE(Has(refused.body, "Soup"));
 }
 
-TEST_F(ViewsAdmin, ARicherViewCannotBeSavedFromTheForm) {
-  Open();
-  Recipe("Soup", "main", "one");
-  Permit("See specials", "see.special", NULL, {"admin"});
-  std::vector<std::pair<std::string, Def>> rich;
-  { Def d; d.unchecked = 1; rich.push_back({"unchecked", d}); }
-  { Def d; d.rule = "title"; rich.push_back({"rule", d}); }
-  { Def d; d.action = "update"; rich.push_back({"action", d}); }
-  { Def d; d.permission = "see.special"; rich.push_back({"permission", d}); }
-  /* CONTROL: a code-built view the form can say is saved from it, and says the same after. */
-  {
-    Def d;
-    d.fields.push_back({"notes", "Notes"});
-    d.conditions.push_back("(= field.course $c)");
-    d.args = {{"c", "main"}};
-    d.sorts = {{"default", "title"}};
-    Save("plain", d);
-    SavedUnchanged("plain");
-  }
-  for (const auto & one : rich) {
-    const std::string & name = one.first;
-    const std::string path = "/admin/views/" + name;
-    Save(name, one.second);
-    const std::string before = Stored(name);
-    Reply edit = Get(path.c_str(), ada_);
-    ASSERT_EQ(200, edit.status) << name;
-    EXPECT_TRUE(Has(edit.body, "cannot be saved from here")) << name << edit.body;
-    EXPECT_TRUE(Has(edit.body, "<fieldset disabled>")) << name;
-    EXPECT_TRUE(Has(edit.body, "What it says:")) << name;
-    EXPECT_FALSE(Has(edit.body, "value=\"save\"")) << name;
-    /* A post that tries all the same, as a plain view under its name. */
-    Reply posted = PostRaw(path.c_str(), ada_, "token=" + TokenOf(edit.body, "delete") +
-        "&do=save&name=" + name + Form("&col0_field=title"));
-    EXPECT_EQ(200, posted.status) << name;
-    EXPECT_TRUE(Has(posted.body, "Not saved: this view is read-only here.")) << name << posted.body;
-    EXPECT_EQ(before, Stored(name)) << name;
-  }
-  /* A read-only view can still be previewed and deleted. */
-  EXPECT_TRUE(Has(Preview("action", ada_).body, "<iframe"));
-  Reply edit = Get("/admin/views/action", ada_);
-  EXPECT_EQ(303, PostRaw("/admin/views/action", ada_,
-      "token=" + TokenOf(edit.body, "delete") + "&do=delete&confirm=action").status);
-  EXPECT_TRUE(NotThere(Get("/admin/views/action", ada_)));
-}
-
 /* Every member the form has an input for, set by code, is held by the form and
  * saved as it was; and so is a view at each of the core's caps. */
 TEST_F(ViewsAdmin, WhatCodeCanBuildTheFormHoldsAndSavesUnchanged) {
   Open();
   UsePick();
   ASSERT_FALSE(HasFatalFailure());
+  Permit("See specials", "see.special", NULL, {"admin"});
+  Grant("admin", GDEFCORE_VIEW_UNCHECKED_LABEL);
+  auto rule = [](const char * path, int unchecked, int unpublished) {
+    GDEFCORE_ViewDef_PathRule r = {sizeof r, path, strlen(path), unchecked, unpublished};
+    return r;
+  };
+  auto action = [](const char * name) {
+    GDEFCORE_ViewDef_Action a = {sizeof a, name, strlen(name)};
+    return a;
+  };
   auto field = [](const char * path, const char * label) {
     GDEFCORE_ViewDef_Field f = {};
     f.size = sizeof f;
@@ -1889,6 +1882,14 @@ TEST_F(ViewsAdmin, WhatCodeCanBuildTheFormHoldsAndSavesUnchanged) {
   every.page_size = 7;
   every.template_name = "view-list";
   every.template_name_len = 9;
+  const GDEFCORE_ViewDef_PathRule rules[2] = {rule("title", 1, 0), rule("@creator", 0, 1)};
+  const GDEFCORE_ViewDef_Action actions[2] = {action("update"), action("delete")};
+  every.rules = rules;
+  every.rule_count = 2;
+  every.actions = actions;
+  every.action_count = 2;
+  every.permission = "see.special";
+  every.permission_len = 11;
   Stage(every);
   ASSERT_FALSE(HasFailure());
   SavedUnchanged("every");
@@ -1904,10 +1905,22 @@ TEST_F(ViewsAdmin, WhatCodeCanBuildTheFormHoldsAndSavesUnchanged) {
     SavedUnchanged(one.first);
   }
 
+  /* Checks off for the whole view, and for a path alone with nothing else. */
+  {
+    GDEFCORE_ViewDef off = definition("all-off", kType);
+    off.fields = fields;
+    off.field_count = 1;
+    off.unchecked = 1;
+    Stage(off);
+    SavedUnchanged("all-off");
+  }
+
   /* One edit of one member changes only it. */
   const std::string before = Stored("every");
   const Reply edit = Get("/admin/views/every", ada_);
-  ASSERT_EQ(303, Press(edit.body, "save", ada_, {{"col0_label", "Heading Z"}}).status);
+  const Reply asked = Press(edit.body, "save", ada_, {{"col0_label", "Heading Z"}});
+  ASSERT_TRUE(Asks(asked)) << asked.body;
+  ASSERT_EQ(303, Press(asked.body, "save", ada_, {{"confirm_name", "every"}}).status);
   std::string after = Stored("every");
   EXPECT_NE(before, after);
   Replace(after, "Heading Z", "Heading A");
@@ -2077,6 +2090,44 @@ TEST_F(ViewsAdmin, WhatCodeCanBuildTheFormHoldsAndSavesUnchanged) {
     EXPECT_FALSE(Has(full.body, "name=\"list32_path\""));
     EXPECT_FALSE(Has(full.body, "value=\"add-list\""));
     EXPECT_FALSE(Has(full.body, "name=\"list0_key4_path\""));
+  }
+  {
+    /* As many path rules and actions as a view takes. */
+    std::vector<GDEFCORE_ViewDef_PathRule> off;
+    for (int i = 0; i < GDEFCORE_VIEWDEF_MAX_RULES; i++) {
+      off.push_back(rule(names[(size_t)i].c_str(), 1, 0));
+    }
+    GDEFCORE_ViewDef def = definition("cap-rules", "site.wide");
+    def.fields = wide.data();
+    def.field_count = wide.size();
+    def.rules = off.data();
+    def.rule_count = off.size();
+    Stage(def);
+    SavedUnchanged("cap-rules");
+    const Reply full = Get("/admin/views/cap-rules", ada_);
+    EXPECT_TRUE(Has(full.body, "name=\"rule31_path\""));
+    EXPECT_FALSE(Has(full.body, "name=\"rule32_path\""));
+    EXPECT_FALSE(Has(full.body, "value=\"add-rule\""));
+
+    std::vector<std::string> action_names;
+    std::vector<GDEFCORE_ViewDef_Action> eight;
+    for (int i = 0; i < GDEFCORE_VIEWDEF_MAX_ACTIONS; i++) {
+      action_names.push_back("act" + std::to_string(i));
+    }
+    for (const std::string & one : action_names) {
+      eight.push_back(action(one.c_str()));
+    }
+    GDEFCORE_ViewDef acts = definition("cap-actions", kType);
+    acts.fields = fields;
+    acts.field_count = 1;
+    acts.actions = eight.data();
+    acts.action_count = eight.size();
+    Stage(acts);
+    SavedUnchanged("cap-actions");
+    const Reply all = Get("/admin/views/cap-actions", ada_);
+    EXPECT_TRUE(Has(all.body, "name=\"action7_name\""));
+    EXPECT_FALSE(Has(all.body, "name=\"action8_name\""));
+    EXPECT_FALSE(Has(all.body, "value=\"add-action\""));
   }
   {
     /* As many bindings as a module's filter declares parameters. */
@@ -2281,6 +2332,146 @@ TEST_F(ViewsAdmin, ARowButtonSavesNothingAndKeepsTheBaseRevision) {
   }
 }
 
+/* A save that turns access checks off stores nothing until what the core says it
+ * does has been shown and sent back with the view's name typed. */
+TEST_F(ViewsAdmin, ChecksOffIsSavedOnlyAfterItsLinesAreShownAndTheNameTyped) {
+  Open();
+  Recipe("Soup", "main");
+  Grant("admin", GDEFCORE_VIEW_UNCHECKED_LABEL);
+  const std::string eve = Person("eve", true);
+  const Fields open = Of("open", {{"col0_field", "title"}, {"unchecked", "1"}});
+  const std::string lines =
+      "core.viewdef\nView `open`: access checks are off for the whole view.";
+  Reply asked = SaveNew(ada_, open);
+  ASSERT_TRUE(Asks(asked)) << asked.body;
+  EXPECT_TRUE(Has(asked.body, "High risk")) << asked.body;
+  EXPECT_TRUE(Has(asked.body, ("<pre>" + lines + "</pre>").c_str())) << asked.body;
+  EXPECT_TRUE(Has(asked.body, "Not saved yet")) << asked.body;
+  EXPECT_TRUE(NotThere(Get("/admin/views/open", ada_)));
+  /* The lines sent back with no name, and with a wrong one. */
+  for (const char * typed : {"", "ope", "open ", "Open"}) {
+    const Reply again = Press(asked.body, "save", ada_, {{"confirm_name", typed}});
+    ASSERT_TRUE(Asks(again)) << typed << again.body;
+    EXPECT_TRUE(Has(again.body, "name was not typed")) << typed << again.body;
+    EXPECT_TRUE(NotThere(Get("/admin/views/open", ada_))) << typed;
+  }
+  /* A row button keeps nothing of it and stores nothing. */
+  const Reply button = Press(asked.body, "add-col", ada_, {{"confirm_name", "open"}});
+  EXPECT_FALSE(Has(button.body, "confirm_lines")) << button.body;
+  EXPECT_TRUE(NotThere(Get("/admin/views/open", ada_)));
+  const Reply saved = Press(asked.body, "save", ada_, {{"confirm_name", "open"}});
+  ASSERT_EQ(303, saved.status) << saved.body;
+  GDEFCORE_ViewDef * made = Definition("open");
+  ASSERT_NE(nullptr, made);
+  EXPECT_EQ(1, made->unchecked);
+  gdefcore_viewdef_def_free(made);
+
+  /* The definition changed after its lines were shown: new lines, not a save. */
+  Reply ruled = SaveNew(ada_, Of("ruled",
+      {{"col0_field", "title"}, {"col1_field", "course"}, {"rule0_path", "title"},
+          {"rule0_unchecked", "1"}}));
+  ASSERT_TRUE(Asks(ruled)) << ruled.body;
+  const Reply changed = Press(ruled.body, "save", ada_,
+      {{"rule0_path", "course"}, {"confirm_name", "ruled"}});
+  ASSERT_TRUE(Asks(changed)) << changed.body;
+  EXPECT_TRUE(Has(changed.body, "is not what was shown")) << changed.body;
+  EXPECT_TRUE(Has(changed.body, "are off for `course`.</pre>")) << changed.body;
+  EXPECT_TRUE(NotThere(Get("/admin/views/ruled", ada_)));
+  ASSERT_EQ(303, Press(changed.body, "save", ada_, {{"confirm_name", "ruled"}}).status);
+
+  /* The confirmation keeps the token, so another editor's save is not lost. */
+  const Reply edit = Get("/admin/views/ruled", ada_);
+  const Reply second = Press(edit.body, "save", ada_);
+  ASSERT_TRUE(Asks(second)) << second.body;
+  EXPECT_EQ(TokenOf(edit.body, "save"), TokenOf(second.body, "save"));
+  Def other;
+  other.fields = {{"title", "Theirs"}};
+  Save("ruled", other);
+  const std::string theirs = Stored("ruled");
+  const Reply stale = Press(second.body, "save", ada_, {{"confirm_name", "ruled"}});
+  EXPECT_TRUE(Has(stale.body, "changed while you were editing")) << stale.body;
+  EXPECT_EQ(theirs, Stored("ruled"));
+
+  /* Without the permission the core refuses before a line is built. */
+  const Reply refused = SaveNew(eve, Of("mine", {{"col0_field", "title"}, {"unchecked", "1"}}));
+  EXPECT_TRUE(Has(refused.body, "Not saved: ")) << refused.body;
+  EXPECT_TRUE(Has(refused.body, GDEFCORE_VIEW_UNCHECKED)) << refused.body;
+  EXPECT_FALSE(Has(refused.body, "confirm_lines")) << refused.body;
+  EXPECT_TRUE(NotThere(Get("/admin/views/mine", ada_)));
+  const std::string stored = Stored("open");
+  const uint64_t version = Version("open");
+  const Reply theirs_open = Get("/admin/views/open", eve);
+  const Reply no = Press(theirs_open.body, "save", eve);
+  EXPECT_TRUE(Has(no.body, "Not saved: ")) << no.body;
+  EXPECT_FALSE(Has(no.body, "confirm_lines")) << no.body;
+  /* Nor with the lines and the name made up. */
+  Submitted forged = Submit(theirs_open.body, "save");
+  forged.pairs.push_back({"confirm_lines", lines});
+  forged.pairs.push_back({"confirm_name", "open"});
+  EXPECT_TRUE(Has(PostRaw("/admin/views/open", eve, Body(forged.pairs)).body, "Not saved: "));
+  EXPECT_EQ(stored, Stored("open"));
+  EXPECT_EQ(version, Version("open"));
+}
+
+/* A confirmation line holds what a path holds: a reverse step's angle brackets
+ * are text in it, and it comes back as it was. */
+TEST_F(ViewsAdmin, ConfirmationLinesAreShownAsText) {
+  Open();
+  Grant("admin", GDEFCORE_VIEW_UNCHECKED_LABEL);
+  static const char * const targets[] = {"site.recipe"};
+  static const size_t lens[] = {11};
+  GDEFCORE_Field review[2] = {Field("body", 0, 0), Field("about", 0, 0)};
+  review[1].type = GDEFSTOR_FIELD_REFERENCE;
+  review[1].targets = targets;
+  review[1].target_lens = lens;
+  review[1].target_count = 1;
+  GDEFCORE_Catalog * catalog = Catalog();
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.review", 11, GDEFCORE_TYPE_CONTENT,
+                             review, 2));
+  Allow(catalog, "site.review", "read", {"admin"});
+  gdefcore_catalog_destroy(catalog);
+  const Reply asked = SaveNew(ada_, Of("reviewed",
+      {{"col0_field", "title"}, {"col1_field", "<site.review:about>.body"},
+          {"rule0_path", "<site.review:about>"}, {"rule0_unchecked", "1"}}));
+  ASSERT_TRUE(Asks(asked)) << asked.body;
+  EXPECT_TRUE(Has(asked.body, "off for `&lt;site.review:about&gt;`")) << asked.body;
+  EXPECT_FALSE(Has(asked.body, "<site.review")) << asked.body;
+  const Reply saved = Press(asked.body, "save", ada_, {{"confirm_name", "reviewed"}});
+  ASSERT_EQ(303, saved.status) << saved.body;
+}
+
+/* A preview of a view with checks off takes the permission writing one would:
+ * to anyone else it shows no row. */
+TEST_F(ViewsAdmin, APreviewWithChecksOffTakesThePermission) {
+  Open();
+  Recipe("Soup", "main");
+  const std::string eve = Person("eve", true);
+  Def all;
+  all.unchecked = 1;
+  Save("all", all);
+  Def path;
+  path.rule = "title";
+  Save("path", path);
+  Def plain;
+  Save("plain", plain);
+  for (const char * name : {"all", "path"}) {
+    const Reply no = Preview(name, eve);
+    ASSERT_EQ(200, no.status) << name;
+    EXPECT_TRUE(Has(no.body, "a preview of it takes the permission " GDEFCORE_VIEW_UNCHECKED)) << name << no.body;
+    EXPECT_FALSE(Has(no.body, "<iframe")) << name << no.body;
+    EXPECT_FALSE(Has(no.body, "rows match")) << name << no.body;
+    EXPECT_FALSE(Has(no.body, "Soup")) << name << no.body;
+  }
+  /* CONTROL: checks on, the same person is shown the view as run for them. */
+  EXPECT_FALSE(Has(Preview("plain", eve).body, "a preview of it takes"));
+  Grant("admin", GDEFCORE_VIEW_UNCHECKED_LABEL);
+  for (const char * name : {"all", "path"}) {
+    const Reply yes = Preview(name, ada_);
+    EXPECT_TRUE(Has(yes.body, "<iframe")) << name << yes.body;
+    EXPECT_TRUE(Has(yes.body, "1 rows match")) << name << yes.body;
+  }
+}
+
 TEST_F(ViewsAdmin, RowsAreAddedRemovedAndMovedInOrder) {
   Open();
   /* What the named inputs of a page hold, in order. */
@@ -2338,6 +2529,23 @@ TEST_F(ViewsAdmin, RowsAreAddedRemovedAndMovedInOrder) {
   EXPECT_EQ("url;fixed;", held(page, "arg", "_source").substr(0, 10));
   page = Press(page.body, "remove-arg-0", ada_);
   EXPECT_EQ("a;", held(page, "arg", "_name"));
+  page = Press(page.body, "add-rule", ada_, {{"rule0_path", "title"}, {"rule0_unchecked", "1"}});
+  page = Press(page.body, "add-rule", ada_,
+      {{"rule1_path", "@creator"}, {"rule1_unpublished", "1"}});
+  page = Press(page.body, "up-rule-1", ada_);
+  EXPECT_EQ("@creator;title;", held(page, "rule", "_path"));
+  EXPECT_TRUE(Has(page.body, "name=\"rule0_unpublished\" checked")) << page.body;
+  EXPECT_TRUE(Has(page.body, "name=\"rule1_unchecked\" checked")) << page.body;
+  EXPECT_FALSE(Has(page.body, "name=\"rule0_unchecked\" checked"));
+  EXPECT_FALSE(Has(page.body, "name=\"rule1_unpublished\" checked"));
+  page = Press(page.body, "remove-rule-0", ada_);
+  EXPECT_EQ("title;", held(page, "rule", "_path"));
+  page = Press(page.body, "add-action", ada_, {{"action0_name", "update"}});
+  page = Press(page.body, "add-action", ada_, {{"action1_name", "delete"}});
+  page = Press(page.body, "up-action-1", ada_);
+  EXPECT_EQ("delete;update;", held(page, "action", "_name"));
+  page = Press(page.body, "remove-action-0", ada_);
+  EXPECT_EQ("update;", held(page, "action", "_name"));
   EXPECT_TRUE(NotThere(Get("/admin/views/recipes", ada_))) << "nothing was stored";
 }
 
@@ -2367,6 +2575,15 @@ TEST_F(ViewsAdmin, APostTheFormHasNoPlaceForIsRefused) {
       {"&filter0_bind0_other=x", "a field it does not have"},
       {"&filter0_bind0_arg=x&filter0_bind0_arg=y", "a field twice"},
       {"&list0_optional=1&list0_optional=1", "a field twice"},
+      {"&rule32_path=x", "more rows than a view takes"},
+      {"&action8_name=x", "more rows than a view takes"},
+      {"&rule0_other=1", "a field it does not have"},
+      {"&action0_path=x", "a field it does not have"},
+      {"&unchecked=1&unchecked=1", "a field twice"},
+      {"&rule0_unchecked=1&rule0_unchecked=1", "a field twice"},
+      {"&rule0_unpublished=1&rule0_unpublished=1", "a field twice"},
+      {"&confirm_name=a&confirm_name=b", "a field twice"},
+      {"&confirm_lines=a&confirm_lines=b", "a field twice"},
   };
   for (const auto & one : bad) {
     const Reply r = PostRaw("/admin/views/new", ada_,

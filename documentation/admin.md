@@ -108,7 +108,10 @@ dropped without a value), filters (a condition or a module's named filter, and
 whether it is dropped when an argument it uses has no value), the sorts a
 visitor is offered (a name, a label and up to four keys, each ascending or
 descending), arguments, whether a run gives a page, CSV or JSON,
-the name of a template and the number of rows in a page. Each group draws its
+the name of a template and the number of rows in a page. Who sees what is said
+there too: access checks off for the whole view, a permission needed to run it,
+path rules (a path, checks off, records need not be published) and the actions
+a run answers for each row. Each group draws its
 rows and one empty row; buttons add a row, remove one and move one up, with no
 script, and draw the form again without saving. Enter saves. A row whose text
 inputs are all empty is dropped, and every group holds as many rows as the core
@@ -122,10 +125,17 @@ row that takes one of the view's arguments or a constant. A row with neither,
 for a parameter the named filter does not have, is dropped. While the module is
 disabled the rows are kept as they are.
 
-A definition can say more than this: a rule for a path, checks turned off,
-actions, a permission. Such a view, written in code or brought in by a
-restore, is shown read-only with all it says, and a save is refused, so nothing is dropped from it. It can still be previewed
-and deleted.
+The form holds every member of a view definition. Should a stored view ever say
+something the form cannot give back, it is shown read-only with all it says and
+a save is refused, so nothing is dropped from it. It can still be previewed and
+deleted.
+
+Turning access checks off, for the whole view or on a path, takes the
+permission `core.view.unchecked`, and a save takes two steps. The first saves
+nothing and shows what the core says the change does, marked high risk. The
+second saves it, when the view's name is typed and the change is still the one
+that was shown; otherwise the lines are shown again. Without the permission
+the first step is refused.
 
 A form carries the revision of the view it was opened at, through every button
 and every refusal. If someone else has saved the view since, it is not saved:
@@ -136,7 +146,9 @@ said so at the head of its form, and where the form can say all of it, it is
 changed and saved there.
 
 A preview runs the saved view, published or not, as the signed-in editor, so it
-shows that person's rows and no one else's, drawn as a page whatever the view gives. It
+shows that person's rows and no one else's, drawn as a page whatever the view gives.
+A view with checks off shows more than that, so a preview of it takes
+`core.view.unchecked` on the view. It
 is shown in a sandboxed frame: what a template prints runs and posts nothing
 on the admin page.
 

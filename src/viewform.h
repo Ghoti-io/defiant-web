@@ -97,6 +97,12 @@ const char * gdefweb_viewform_name(const struct ViewForm * form);
 /** The base type as typed; never NULL. */
 const char * gdefweb_viewform_type(const struct ViewForm * form);
 
+/** The confirmation lines a post sent back, CR LF read as LF; never NULL. */
+const char * gdefweb_viewform_confirm_lines(const struct ViewForm * form);
+
+/** The name a post typed to confirm; never NULL. */
+const char * gdefweb_viewform_confirm_name(const struct ViewForm * form);
+
 /** Draw the form's inputs and row buttons; with @p named the name is
  * read-only. 0, or -1. */
 int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * form, int named);

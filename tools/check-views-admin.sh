@@ -42,7 +42,6 @@ T_WHO='ViewsAdmin.WhoMayEditViewsDecidesWhatIsThereAndAnAreaWithoutItSeesNothing
 T_HOSTILE='ViewsAdmin.AHostileValueIsInertInThePageThePreviewTheListAndTheFormats'
 T_PAGE='ViewsAdmin.APagePagesAndADeleteNeedsItsNameTypedAndAFreshForm'
 T_REFUSE='ViewsAdmin.ARefusedSaveShowsTheCoresReasonAndGivesWhatWasTypedBack'
-T_RICH='ViewsAdmin.ARicherViewCannotBeSavedFromTheForm'
 T_GONE='ViewsAdmin.EveryReasonAViewIsNotThereIsOneAnswer'
 T_BUDGET='ViewsAdmin.AViewOverItsBudgetIsRefusedWithItsReasonAndOnlyToOneWhoMayRunIt'
 T_FILE='ViewsAdmin.AFileIsWrittenOnlyForAnExportGrantAndAPreviewShowsItAsATable'
@@ -79,20 +78,6 @@ PLANT_NEED_TEXT='=1+1'
 plant preview-not-as-a-page $V testViews "$T_FILE" \
   '  options.as_page = 1;' \
   '  options.as_page = 0;'
-
-# A definition the form cannot express is saved from it all the same.
-PLANT_NEED_TEXT='read-only here'
-plant inexpressible-saved $V testViews "$T_RICH" \
-  '  if (!editable) {
-    notice = "Not saved:' \
-  '  if (0) {
-    notice = "Not saved:'
-
-# The round trip that decides what the form can express is not compared.
-PLANT_NEED_TEXT='cannot be saved from here'
-plant round-trip-not-compared $V testViews "$T_RICH" \
-  '    same = stored_n == again_n && memcmp(stored, again, stored_n) == 0;' \
-  '    same = 1;'
 
 # A view that is not there answers as one over its budget does.
 PLANT_NEED_TEXT='missing.status'
@@ -409,5 +394,60 @@ PLANT_NEED_TEXT='filter1_bind1_param'
 plant disabled-module-loses-bindings $F testViews "$T_NAMED" \
   '    if (empty(r->name) || found != NULL) {' \
   '    if (1) {'
+
+# ---- who sees what ---------------------------------------------------------
+
+T_OFF='ViewsAdmin.ChecksOffIsSavedOnlyAfterItsLinesAreShownAndTheNameTyped'
+T_LINES='ViewsAdmin.ConfirmationLinesAreShownAsText'
+T_PREVIEW_OFF='ViewsAdmin.APreviewWithChecksOffTakesThePermission'
+
+PLANT_NEED_TEXT='is read-only'
+plant rule-unchecked-dropped $F testViews "$T_ROUND" \
+  '    out->unchecked = f->rule[i].unchecked;' \
+  '    out->unchecked = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant rule-unpublished-dropped $F testViews "$T_ROUND" \
+  '    out->unpublished = f->rule[i].unpublished;' \
+  '    out->unpublished = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant unchecked-dropped $F testViews "$T_ROUND" \
+  '  def->unchecked = f->unchecked;' \
+  '  def->unchecked = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant action-dropped $F testViews "$T_ROUND" \
+  '  def->action_count = f->count[G_ACTION];' \
+  '  def->action_count = f->count[G_ACTION] > 1 ? 1 : f->count[G_ACTION];'
+PLANT_NEED_TEXT='is read-only'
+plant permission-dropped $F testViews "$T_ROUND" \
+  '  member(&def->permission, &def->permission_len, f->permission);' \
+  '  member(&def->permission, &def->permission_len, NULL);'
+
+# Checks off is applied without the view's name typed.
+PLANT_NEED_TEXT='Asks(again)'
+plant confirmed-without-the-name $V testViews "$T_OFF" \
+  '      if (same_lines && named) {' \
+  '      if (same_lines && (named || 1)) {'
+
+# Checks off is applied whatever was shown.
+PLANT_NEED_TEXT='Asks(changed)'
+plant shown-lines-not-compared $V testViews "$T_OFF" \
+  '      if (same_lines && named) {' \
+  '      if ((same_lines || 1) && named) {'
+
+# What the core says is put on the page as markup.
+PLANT_NEED_TEXT='&lt;site.review:about&gt;'
+plant confirmation-not-escaped $V testViews "$T_LINES" \
+  '                 page_esc(page, lines, n) != 0 ||
+                 page_str(page, "</pre>' \
+  '                 page_add(page, lines, n) != 0 ||
+                 page_str(page, "</pre>'
+
+# A preview with checks off asks nobody's permission.
+PLANT_NEED_TEXT='a preview of it takes'
+plant preview-off-not-asked $V testViews "$T_PREVIEW_OFF" \
+  '  if (checks_off(def)) {
+    int allowed = 0;' \
+  '  if (0 && checks_off(def)) {
+    int allowed = 0;'
 
 plant_finish

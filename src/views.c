@@ -24,7 +24,11 @@
  * Views in the browser (CAP-2). /admin/views lists the stored view definitions
  * and draws one form for a view (viewform.h): its type, columns, lists, filters,
  * sorts, arguments, what a run gives, the template and the page size, with the
- * type's fields and the operators each takes written beside it. Every action is
+ * type's fields and the operators each takes written beside it. Who sees what
+ * (checks off, path rules, actions, a permission) is among its rows. A save
+ * that turns checks off is shown the core's confirmation and applied only when
+ * it comes back with the view's name typed; a preview of such a view takes the
+ * permission to write one. Every action is
  * a signed form that works with scripts off. A save is one changeset that the
  * core validates, so a refusal comes back with the core's words and the form is
  * drawn again with what was typed. A row button draws the form again and saves
@@ -375,6 +379,17 @@ static int field_table(struct Ctx * c, struct Page * page, const char * type) {
   return page_str(page, "</tbody></table>");
 }
 
+/* Whether the view turns access checks off anywhere: for the whole view, or on
+ * a path. */
+static int checks_off(const GDEFCORE_ViewDef * def) {
+  int off = def->unchecked != 0;
+  size_t i;
+  for (i = 0; i < def->rule_count; i++) {
+    off |= def->rules[i].unchecked != 0;
+  }
+  return off;
+}
+
 /* A view's preview: the saved view run as the signed-in editor. What the
  * template drew goes in a frame that runs nothing and posts nothing. */
 /* A run's result, its body overwritten before it is given back. */
@@ -394,8 +409,8 @@ static int preview_frame(struct Page * page, const GDEFCORE_ViewRun_Result * run
              : 0;
 }
 
-static int preview_section(struct Ctx * c, struct Page * page, const GDEFCORE_ViewDef * def,
-    const char * body, size_t body_len) {
+static int preview_section(struct Ctx * c, struct Page * page, const char * entity,
+    const GDEFCORE_ViewDef * def, const char * body, size_t body_len) {
   GDEFCORE_ViewRun_Value values[GDEFCORE_VIEWDEF_MAX_ARGS];
   char texts[GDEFCORE_VIEWDEF_MAX_ARGS][VIEWS_VALUE_MAX + 1];
   GDEFCORE_ViewRun_Options options;
@@ -407,6 +422,19 @@ static int preview_section(struct Ctx * c, struct Page * page, const GDEFCORE_Vi
   GDEFCORE_Result rc;
   if (page_str(page, "<h2>Preview</h2>") != 0) {
     return -1;
+  }
+  /* A view with checks off shows the editor what their own permissions do not,
+   * so a preview takes the permission writing it would. A question that cannot
+   * be answered is a refusal. */
+  if (checks_off(def)) {
+    int allowed = 0;
+    if (gdefcore_access_can(c->catalog, c->request, GDEFCORE_VIEW_UNCHECKED,
+            sizeof GDEFCORE_VIEW_UNCHECKED - 1, kViewType, sizeof kViewType - 1, entity,
+            &allowed) != GDEFCORE_OK ||
+        !allowed) {
+      return page_str(page, "<p>This view runs with access checks off, so a preview of it takes "
+                            "the permission " GDEFCORE_VIEW_UNCHECKED ".</p>");
+    }
   }
   for (i = 0; i < def->arg_count && n < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
     const GDEFCORE_ViewDef_Arg * a = &def->args[i];
@@ -511,15 +539,30 @@ static int read_only_note(struct Ctx * c, struct Page * page, const GDEFCORE_Vie
   return failed ? -1 : 0;
 }
 
+/* All of what the core says a save that turns checks off does, sent back with
+ * the form, and where the view's name is typed to confirm it. */
+static int confirm_block(struct Page * page, const char * lines) {
+  const size_t n = strlen(lines);
+  return page_str(page, "<fieldset><legend>High risk: access checks off</legend><pre>") != 0 ||
+                 page_esc(page, lines, n) != 0 ||
+                 page_str(page, "</pre><input type=\"hidden\" name=\"confirm_lines\" value=\"") != 0 ||
+                 page_esc(page, lines, n) != 0 ||
+                 page_str(page, "\"><p><label>To save this, type the view's name: <input "
+                                "type=\"text\" name=\"confirm_name\"></label></p></fieldset>") != 0
+             ? -1
+             : 0;
+}
+
 /* The form of a view: new when @p entity is empty, else @p def is what is
  * stored under @p stored_name. @p d is what the form shows, or NULL for what is
  * stored. @p token is the posted one to carry on, or NULL to sign a new one.
- * @p reason is a refusal; with @p with_preview the posted preview values are in
- * @p body. */
+ * @p reason is a refusal; with @p lines, what a save that turns checks off must
+ * be shown, which the form posts back; with @p with_preview the posted preview
+ * values are in @p body. */
 static int form_page(struct Ctx * c, const struct ViewForm * d, const char * entity,
     const char * stored_name, const GDEFCORE_ViewDef * def, const char * token,
-    const char * reason, const char * notice, int with_preview, const char * body,
-    size_t body_len, struct GDEFWEB_Admin_Reply * out) {
+    const char * reason, const char * notice, const char * lines, int with_preview,
+    const char * body, size_t body_len, struct GDEFWEB_Admin_Reply * out) {
   struct Page page;
   struct ViewForm * kept = NULL;
   char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
@@ -574,6 +617,7 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
         page_str(&page, "\">") != 0 ||
         (token != NULL ? page_token(&page, token)
                        : hidden_token(c, &page, "view-save", target)) != 0 ||
+        (lines != NULL && confirm_block(&page, lines) != 0) ||
         page_str(&page, SAVE_BUTTON) != 0 ||
         gdefweb_viewform_draw(&page, d, entity[0] != '\0') != 0 ||
         page_str(&page, SAVE_BUTTON "</form>") != 0) {
@@ -619,7 +663,7 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
     if (page_str(&page, "<p><button type=\"submit\" name=\"do\" value=\"preview\">Preview</button></p></form>") != 0) {
       goto fail;
     }
-    if (with_preview && def != NULL && preview_section(c, &page, def, body, body_len) != 0) {
+    if (with_preview && def != NULL && preview_section(c, &page, entity, def, body, body_len) != 0) {
       goto fail;
     }
     if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
@@ -687,9 +731,15 @@ static int apply_changeset(struct Ctx * c, GDEFCORE_Changeset * cs, char * why, 
   GDEFCORE_Result r = gdefcore_changeset_rate(cs, &risk);
   if (r == GDEFCORE_OK) {
     if (risk == GDEFCORE_RISK_HIGH) {
-      char confirm[256];
-      size_t n = touched_confirm(cs, confirm, sizeof confirm);
-      r = n > 0 ? gdefcore_changeset_apply(cs, confirm, n) : GDEFCORE_ERR_INVALID;
+      /* The core's own text: a save that has lines to be read was shown them
+       * before it came here (store()). */
+      char * confirm = NULL;
+      size_t n = 0;
+      r = gdefcore_changeset_confirmation(cs, &confirm, &n);
+      if (r == GDEFCORE_OK) {
+        r = gdefcore_changeset_apply(cs, confirm, n);
+        gdefcore_text_free(c->catalog, confirm);
+      }
     } else {
       r = gdefcore_changeset_apply(cs, NULL, 0);
     }
@@ -701,7 +751,6 @@ static int apply_changeset(struct Ctx * c, GDEFCORE_Changeset * cs, char * why, 
       snprintf(why, why_cap, "%.*s", (int)n, text);
     }
   }
-  (void)c;
   return r == GDEFCORE_OK ? 0 : (r == GDEFCORE_ERR_OOM ? -1 : 1);
 }
 
@@ -724,8 +773,14 @@ static int refused_page(struct Ctx * c, const char * route_name, const char * wh
   return take_page(&page, out);
 }
 
-/* Stage and apply @p def: 0, 1 with the core's words in @p why, or -1. */
-static int store(struct Ctx * c, const GDEFCORE_ViewDef * def, char * why, size_t why_cap) {
+/* Stage and apply @p def: 0, 1 with the core's words in @p why, or -1. One that
+ * turns checks off is applied only when @p shown is the confirmation the core
+ * gives for it now and @p typed is its name; else nothing is applied, the
+ * answer is 2, and @p out_lines receives that text, to be freed with
+ * gdefcore_text_free(), with why it was not taken in @p out_notice. */
+static int store(struct Ctx * c, const GDEFCORE_ViewDef * def, const char * shown,
+    const char * typed, char ** out_lines, const char ** out_notice, char * why,
+    size_t why_cap) {
   GDEFCORE_Changeset * cs = NULL;
   size_t who_n = 0;
   const char * who = gdefcore_request_principal(c->request, &who_n);
@@ -736,7 +791,30 @@ static int store(struct Ctx * c, const GDEFCORE_ViewDef * def, char * why, size_
   }
   gdefcore_changeset_set_request(cs, c->request);
   r = gdefcore_viewdef_stage(cs, def);
-  if (r == GDEFCORE_OK) {
+  if (r == GDEFCORE_OK && checks_off(def)) {
+    char * lines = NULL;
+    size_t n = 0;
+    if (gdefcore_changeset_confirmation(cs, &lines, &n) != GDEFCORE_OK) {
+      rc = -1;
+    } else {
+      const int same_lines = strlen(shown) == n && memcmp(shown, lines, n) == 0;
+      const int named = strlen(typed) == def->name_len &&
+                        memcmp(typed, def->name, def->name_len) == 0;
+      if (same_lines && named) {
+        rc = apply_changeset(c, cs, why, why_cap);
+        gdefcore_text_free(c->catalog, lines);
+      } else {
+        *out_notice =
+            shown[0] == '\0' ? "Not saved yet: this turns access checks off. Read what it does, "
+                               "type the view's name and press Save."
+            : !same_lines ? "Not saved: what this does is not what was shown. Read it again, "
+                            "type the view's name and press Save."
+                          : "Not saved: the view's name was not typed. Nothing was changed.";
+        *out_lines = lines;
+        rc = 2;
+      }
+    }
+  } else if (r == GDEFCORE_OK) {
     rc = apply_changeset(c, cs, why, why_cap);
   } else {
     size_t n = 0;
@@ -766,6 +844,7 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
   const char * notice = NULL;
   const char * refused = NULL;
   const char * unsavable = NULL;
+  char * lines = NULL;
   const int save = strcmp(action, "save") == 0;
   uint64_t base = 0;
   int editable = 1;
@@ -827,14 +906,16 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
       GDEFCORE_ViewDef kept = *built;
       kept.name = route_name;
       kept.name_len = strlen(route_name);
-      rc = store(c, &kept, why, sizeof why);
+      rc = store(c, &kept, gdefweb_viewform_confirm_lines(d), gdefweb_viewform_confirm_name(d),
+          &lines, &notice, why, sizeof why);
     } else {
-      rc = store(c, built, why, sizeof why);
+      rc = store(c, built, gdefweb_viewform_confirm_lines(d), gdefweb_viewform_confirm_name(d),
+          &lines, &notice, why, sizeof why);
     }
     if (rc < 0) {
       goto done;
     }
-    if (rc != 0) {
+    if (rc == 1) {
       reason = why[0] != '\0' ? why : "the view could not be saved";
     }
   }
@@ -843,8 +924,8 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
     if (d != NULL && gdefweb_viewform_bind(d, c->catalog, 1) != 0) {
       goto done;
     }
-    result = form_page(c, d, entity, route_name, stored, valid ? token : NULL, reason, notice, 0,
-        NULL, 0, out);
+    result = form_page(c, d, entity, route_name, stored, valid ? token : NULL, reason, notice,
+        lines, 0, NULL, 0, out);
     goto done;
   }
   say(c->catalog, c->request, GDEFCORE_MESSAGE_STATUS, "Saved.");
@@ -859,6 +940,7 @@ done:
     wipe(token, strlen(token));
   }
   free(token);
+  gdefcore_text_free(c->catalog, lines);
   gdefweb_viewform_destroy(d);
   gdefcore_viewdef_def_free(stored);
   return result;
@@ -881,12 +963,12 @@ static int delete_post(struct Ctx * c, const char * entity, const char * name,
       strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
       !base_matches(c->catalog, entity, base)) {
     return form_page(c, NULL, entity, name, def, NULL, NULL,
-        "Not deleted: the form was out of date. Nothing was changed.", 0, NULL, 0, out);
+        "Not deleted: the form was out of date. Nothing was changed.", NULL, 0, NULL, 0, out);
   }
   body_text(body, body_len, "confirm", typed, sizeof typed, &unfit);
   if (unfit || strcmp(typed, name) != 0) {
     return form_page(c, NULL, entity, name, def, NULL, NULL,
-        "Not deleted: the name typed does not match. Nothing was changed.", 0, NULL, 0, out);
+        "Not deleted: the name typed does not match. Nothing was changed.", NULL, 0, NULL, 0, out);
   }
   who = gdefcore_request_principal(c->request, &who_n);
   if (gdefcore_changeset_prepare(c->catalog, who, who_n, &cs) != GDEFCORE_OK) {
@@ -913,9 +995,9 @@ static int preview_post(struct Ctx * c, const char * entity, const char * name,
   if (!token_for(c, body, body_len, "view-preview", target, &base, NULL) ||
       strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0) {
     return form_page(c, NULL, entity, name, def, NULL, NULL,
-        "Not shown: the form was out of date.", 0, NULL, 0, out);
+        "Not shown: the form was out of date.", NULL, 0, NULL, 0, out);
   }
-  return form_page(c, NULL, entity, name, def, NULL, NULL, NULL, 1, body, body_len, out);
+  return form_page(c, NULL, entity, name, def, NULL, NULL, NULL, NULL, 1, body, body_len, out);
 }
 
 /* ---- dispatch ----------------------------------------------------------------- */
@@ -976,7 +1058,7 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
     posted_form = !unfit && (strcmp(action, "save") == 0 || gdefweb_viewform_row_action(action));
     if (is_new) {
       if (is_get) {
-        return form_page(&c, NULL, "", "", NULL, NULL, NULL, NULL, 0, NULL, 0, out);
+        return form_page(&c, NULL, "", "", NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, out);
       }
       return posted_form ? form_post(&c, "", "", action, body, body_len, out)
                          : unknown_admin(method, out);
@@ -991,7 +1073,7 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
       return unknown_admin(method, out);
     }
     if (is_get) {
-      rc = form_page(&c, NULL, entity, name, def, NULL, NULL, NULL, 0, NULL, 0, out);
+      rc = form_page(&c, NULL, entity, name, def, NULL, NULL, NULL, NULL, 0, NULL, 0, out);
     } else if (strcmp(action, "delete") == 0) {
       rc = delete_post(&c, entity, name, def, body, body_len, out);
     } else {
