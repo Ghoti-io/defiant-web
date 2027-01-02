@@ -28,6 +28,8 @@
 
 #include "viewform.h"
 
+#include <ghoti.io/defiant-core/module.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,8 +51,18 @@ struct Column {
   char * label;
 };
 
+/* One parameter of a named filter, bound to an argument or a constant. */
+struct Binding {
+  char * param;
+  char * arg;
+  char * constant;
+};
+
 struct Filter {
   char * condition;
+  char * name; /* of a module's filter, where there is no condition */
+  struct Binding bind[GDEFCORE_VIEWDEF_MAX_ARGS];
+  size_t nbind;
   int optional;
 };
 
@@ -66,16 +78,25 @@ struct Sort {
   size_t nkey;
 };
 
+struct List {
+  char * path;
+  char * cap; /* as typed; none is the site's default */
+  char * trim;
+  struct Key key[GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  size_t nkey;
+  int optional;
+};
+
 struct Arg {
   char * name;
   int source; /* 0 for one the core does not have */
   char * value;
 };
 
-enum Group { G_COL, G_FILTER, G_SORT, G_ARG, G_COUNT };
+enum Group { G_COL, G_LIST, G_FILTER, G_SORT, G_ARG, G_COUNT };
 
-static const char * const kGroupName[G_COUNT] = {"col", "filter", "sort", "arg"};
-static const size_t kGroupCap[G_COUNT] = {GDEFCORE_VIEWDEF_MAX_FIELDS,
+static const char * const kGroupName[G_COUNT] = {"col", "list", "filter", "sort", "arg"};
+static const size_t kGroupCap[G_COUNT] = {GDEFCORE_VIEWDEF_MAX_FIELDS, GDEFCORE_VIEWDEF_MAX_LISTS,
     GDEFCORE_VIEWDEF_MAX_FILTERS, GDEFCORE_VIEWDEF_MAX_SORTS, GDEFCORE_VIEWDEF_MAX_ARGS};
 
 struct ViewForm {
@@ -87,6 +108,7 @@ struct ViewForm {
   char * limit;
   int format; /* -1 for one the core does not have */
   struct Column col[GDEFCORE_VIEWDEF_MAX_FIELDS];
+  struct List list[GDEFCORE_VIEWDEF_MAX_LISTS];
   struct Filter filter[GDEFCORE_VIEWDEF_MAX_FILTERS];
   struct Sort sort[GDEFCORE_VIEWDEF_MAX_SORTS];
   struct Arg arg[GDEFCORE_VIEWDEF_MAX_ARGS];
@@ -97,7 +119,10 @@ struct ViewForm {
   /* What gdefweb_viewform_def() builds. */
   GDEFCORE_ViewDef def;
   GDEFCORE_ViewDef_Field fields[GDEFCORE_VIEWDEF_MAX_FIELDS];
+  GDEFCORE_ViewDef_List lists[GDEFCORE_VIEWDEF_MAX_LISTS];
+  GDEFCORE_ViewDef_SortKey list_keys[GDEFCORE_VIEWDEF_MAX_LISTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
   GDEFCORE_ViewDef_Filter filters[GDEFCORE_VIEWDEF_MAX_FILTERS];
+  GDEFCORE_ViewDef_Binding bindings[GDEFCORE_VIEWDEF_MAX_FILTERS][GDEFCORE_VIEWDEF_MAX_ARGS];
   GDEFCORE_ViewDef_Sort sorts[GDEFCORE_VIEWDEF_MAX_SORTS];
   GDEFCORE_ViewDef_SortKey keys[GDEFCORE_VIEWDEF_MAX_SORTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
   GDEFCORE_ViewDef_Arg args[GDEFCORE_VIEWDEF_MAX_ARGS];
@@ -134,9 +159,32 @@ static void col_clear(struct ViewForm * f, struct Column * c) {
   memset(c, 0, sizeof *c);
 }
 
+static void bind_clear(struct ViewForm * f, struct Binding * b) {
+  drop(f, b->param);
+  drop(f, b->arg);
+  drop(f, b->constant);
+  memset(b, 0, sizeof *b);
+}
+
 static void filter_clear(struct ViewForm * f, struct Filter * r) {
+  size_t i;
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
+    bind_clear(f, &r->bind[i]);
+  }
   drop(f, r->condition);
+  drop(f, r->name);
   memset(r, 0, sizeof *r);
+}
+
+static void list_clear(struct ViewForm * f, struct List * l) {
+  size_t i;
+  drop(f, l->path);
+  drop(f, l->cap);
+  drop(f, l->trim);
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; i++) {
+    drop(f, l->key[i].path);
+  }
+  memset(l, 0, sizeof *l);
 }
 
 static void sort_clear(struct ViewForm * f, struct Sort * s) {
@@ -181,6 +229,9 @@ void gdefweb_viewform_destroy(struct ViewForm * f) {
   drop(f, f->limit);
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FIELDS; i++) {
     col_clear(f, &f->col[i]);
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
+    list_clear(f, &f->list[i]);
   }
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FILTERS; i++) {
     filter_clear(f, &f->filter[i]);
@@ -238,14 +289,34 @@ int gdefweb_viewform_from_def(struct ViewForm * f, const GDEFCORE_ViewDef * def)
     failed |= take(f, &c->path, in->path, in->path_len, 1);
     failed |= take(f, &c->label, in->label, in->label_len, 1);
   }
+  for (i = 0; i < def->list_count && i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
+    const GDEFCORE_ViewDef_List * in = &def->lists[i];
+    struct List * l = &f->list[f->count[G_LIST]++];
+    failed |= take(f, &l->path, in->path, in->path_len, 1);
+    if (in->cap != 0) {
+      snprintf(limit, sizeof limit, "%llu", (unsigned long long)in->cap);
+      failed |= take(f, &l->cap, limit, strlen(limit), 1);
+    }
+    for (k = 0; k < in->sort_count && k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
+      struct Key * key = &l->key[l->nkey++];
+      failed |= take(f, &key->path, in->sorts[k].path, in->sorts[k].path_len, 1);
+      key->descending = in->sorts[k].descending != 0;
+    }
+    failed |= take(f, &l->trim, in->trim, in->trim_len, 0);
+    l->optional = in->optional != 0;
+  }
   for (i = 0; i < def->filter_count && i < GDEFCORE_VIEWDEF_MAX_FILTERS; i++) {
     const GDEFCORE_ViewDef_Filter * in = &def->filters[i];
-    struct Filter * r;
-    if (in->condition == NULL) {
-      continue;
-    }
-    r = &f->filter[f->count[G_FILTER]++];
+    struct Filter * r = &f->filter[f->count[G_FILTER]++];
     failed |= take(f, &r->condition, in->condition, in->condition_len, 0);
+    failed |= take(f, &r->name, in->name, in->name_len, 1);
+    for (k = 0; k < in->binding_count && k < GDEFCORE_VIEWDEF_MAX_ARGS; k++) {
+      const GDEFCORE_ViewDef_Binding * from = &in->bindings[k];
+      struct Binding * bind = &r->bind[r->nbind++];
+      failed |= take(f, &bind->param, from->param, from->param_len, 1);
+      failed |= take(f, &bind->arg, from->arg, from->arg_len, 1);
+      failed |= take(f, &bind->constant, from->constant, from->constant_len, 0);
+    }
     r->optional = in->optional != 0;
   }
   for (i = 0; i < def->sort_count && i < GDEFCORE_VIEWDEF_MAX_SORTS; i++) {
@@ -344,12 +415,107 @@ struct Slot {
   int * flag; /* a checkbox's; -1 until seen */
 };
 
+/* The checkboxes and sources of a body, until the rows they belong to are
+ * known to be there. */
+struct Seen {
+  int optional[GDEFCORE_VIEWDEF_MAX_FILTERS];
+  int list_optional[GDEFCORE_VIEWDEF_MAX_LISTS];
+  int list_desc[GDEFCORE_VIEWDEF_MAX_LISTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  int sort_desc[GDEFCORE_VIEWDEF_MAX_SORTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
+  int sources[GDEFCORE_VIEWDEF_MAX_ARGS];
+};
+
+/* What follows a row's `<group><i>_`, when it is `<part><k>_<rest>` with @p k
+ * below @p cap: NULL, or why there is no place. */
+static const char * nested(const char ** p, const char * part, size_t cap, size_t * k) {
+  if (strncmp(*p, part, strlen(part)) != 0) {
+    return kNoPlace;
+  }
+  *p += strlen(part);
+  if (row_index(p, k) != 0 || *(*p)++ != '_') {
+    return kNoPlace;
+  }
+  return *k >= cap ? kPastCap : NULL;
+}
+
+static void checked(struct Slot * slot, int * flag) {
+  slot->kind = K_CHECK;
+  slot->flag = flag;
+}
+
+/* The slot of `key<k>_path` or `key<k>_desc`. */
+static const char * place_key(const char * p, struct Key * keys, int * desc, struct Slot * slot) {
+  size_t k = 0;
+  const char * why = nested(&p, "key", GDEFCORE_VIEWDEF_MAX_SORT_KEYS, &k);
+  if (why != NULL) {
+    return why;
+  }
+  if (strcmp(p, "path") == 0) {
+    slot->text = &keys[k].path;
+  } else if (strcmp(p, "desc") == 0) {
+    checked(slot, &desc[k]);
+  } else {
+    return kNoPlace;
+  }
+  return NULL;
+}
+
+/* The slot of a filter row's input. */
+static const char * place_filter(struct ViewForm * f, size_t i, const char * p,
+    struct Seen * seen, struct Slot * slot) {
+  struct Filter * r = &f->filter[i];
+  size_t k = 0;
+  const char * why;
+  if (strcmp(p, "condition") == 0) {
+    slot->kind = K_TEXT;
+    slot->text = &r->condition;
+  } else if (strcmp(p, "name") == 0) {
+    slot->text = &r->name;
+  } else if (strcmp(p, "optional") == 0) {
+    checked(slot, &seen->optional[i]);
+  } else {
+    why = nested(&p, "bind", GDEFCORE_VIEWDEF_MAX_ARGS, &k);
+    if (why != NULL) {
+      return why;
+    }
+    if (strcmp(p, "param") == 0) {
+      slot->text = &r->bind[k].param;
+    } else if (strcmp(p, "arg") == 0) {
+      slot->text = &r->bind[k].arg;
+    } else if (strcmp(p, "constant") == 0) {
+      slot->kind = K_TEXT;
+      slot->text = &r->bind[k].constant;
+    } else {
+      return kNoPlace;
+    }
+  }
+  return NULL;
+}
+
+/* The slot of a list row's input. */
+static const char * place_list(struct ViewForm * f, size_t i, const char * p,
+    struct Seen * seen, struct Slot * slot) {
+  struct List * l = &f->list[i];
+  if (strcmp(p, "path") == 0) {
+    slot->text = &l->path;
+  } else if (strcmp(p, "cap") == 0) {
+    slot->text = &l->cap;
+  } else if (strcmp(p, "trim") == 0) {
+    slot->kind = K_TEXT;
+    slot->text = &l->trim;
+  } else if (strcmp(p, "optional") == 0) {
+    checked(slot, &seen->list_optional[i]);
+  } else {
+    return place_key(p, l->key, seen->list_desc[i], slot);
+  }
+  return NULL;
+}
+
 /* Where the pair called @p name goes; NULL, or why there is no place. */
 static const char * place(struct ViewForm * f, const char * name, struct Slot * slot,
-    int checks[], int * sources) {
+    struct Seen * seen) {
   const char * p = name;
   size_t i = 0;
-  size_t k = 0;
   int g;
   slot->kind = K_LINE;
   slot->text = NULL;
@@ -389,36 +555,17 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
     } else if (strcmp(p, "label") == 0) {
       slot->text = &f->col[i].label;
     }
+  } else if (g == G_LIST) {
+    return place_list(f, i, p, seen, slot);
   } else if (g == G_FILTER) {
-    if (strcmp(p, "condition") == 0) {
-      slot->kind = K_TEXT;
-      slot->text = &f->filter[i].condition;
-    } else if (strcmp(p, "optional") == 0) {
-      slot->kind = K_CHECK;
-      slot->flag = &checks[i];
-      return NULL;
-    }
+    return place_filter(f, i, p, seen, slot);
   } else if (g == G_SORT) {
     if (strcmp(p, "name") == 0) {
       slot->text = &f->sort[i].name;
     } else if (strcmp(p, "label") == 0) {
       slot->text = &f->sort[i].label;
-    } else if (strncmp(p, "key", 3) == 0) {
-      p += 3;
-      if (row_index(&p, &k) != 0 || *p++ != '_') {
-        return kNoPlace;
-      }
-      if (k >= GDEFCORE_VIEWDEF_MAX_SORT_KEYS) {
-        return kPastCap;
-      }
-      if (strcmp(p, "path") == 0) {
-        slot->text = &f->sort[i].key[k].path;
-      } else if (strcmp(p, "desc") == 0) {
-        slot->kind = K_CHECK;
-        slot->flag = &checks[GDEFCORE_VIEWDEF_MAX_FILTERS +
-                             i * GDEFCORE_VIEWDEF_MAX_SORT_KEYS + k];
-        return NULL;
-      }
+    } else {
+      return place_key(p, f->sort[i].key, seen->sort_desc[i], slot);
     }
   } else if (strcmp(p, "name") == 0) {
     slot->text = &f->arg[i].name;
@@ -427,7 +574,7 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
     slot->text = &f->arg[i].value;
   } else if (strcmp(p, "source") == 0) {
     slot->kind = K_SOURCE;
-    slot->flag = &sources[i];
+    slot->flag = &seen->sources[i];
     return NULL;
   }
   return slot->text != NULL ? NULL : kNoPlace;
@@ -461,14 +608,6 @@ static int digits(const char * s) {
   return s != NULL && i > 0 && s[i] == '\0';
 }
 
-/* The checkboxes and sources of a body, until the rows they belong to are
- * known to be there. */
-struct Seen {
-  int checks[GDEFCORE_VIEWDEF_MAX_FILTERS +
-             GDEFCORE_VIEWDEF_MAX_SORTS * GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
-  int sources[GDEFCORE_VIEWDEF_MAX_ARGS];
-};
-
 /* One pair of the body. 0, or -1 for no memory. */
 static int read_pair(struct ViewForm * f, const char * pair, size_t n, struct Seen * seen,
     const char ** refused, const char ** unsavable) {
@@ -489,7 +628,7 @@ static int read_pair(struct ViewForm * f, const char * pair, size_t n, struct Se
     return 0;
   }
   memset(&slot, 0, sizeof slot);
-  why = place(f, name, &slot, seen->checks, seen->sources);
+  why = place(f, name, &slot, seen);
   if (why != NULL) {
     *refused = why;
     return 0;
@@ -551,11 +690,26 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
     }
     return empty(c->path) && empty(c->label) ? ROW_BLANK : ROW_FILLED;
   }
-  if (g == G_FILTER) {
-    if (f->filter[i].condition == NULL) {
-      return ROW_ABSENT;
+  if (g == G_LIST) {
+    const struct List * l = &f->list[i];
+    int posted = l->path != NULL || l->cap != NULL || l->trim != NULL;
+    int filled = !empty(l->path) || !empty(l->cap) || !empty(l->trim);
+    for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
+      posted |= l->key[k].path != NULL;
+      filled |= !empty(l->key[k].path);
     }
-    return empty(f->filter[i].condition) ? ROW_BLANK : ROW_FILLED;
+    return filled ? ROW_FILLED : (posted ? ROW_BLANK : ROW_ABSENT);
+  }
+  if (g == G_FILTER) {
+    const struct Filter * r = &f->filter[i];
+    int posted = r->condition != NULL || r->name != NULL;
+    /* A parameter's name alone is nothing typed: the form wrote it. */
+    int filled = !empty(r->condition) || !empty(r->name);
+    for (k = 0; k < GDEFCORE_VIEWDEF_MAX_ARGS; k++) {
+      posted |= r->bind[k].param != NULL || r->bind[k].arg != NULL || r->bind[k].constant != NULL;
+      filled |= !empty(r->bind[k].arg) || !empty(r->bind[k].constant);
+    }
+    return filled ? ROW_FILLED : (posted ? ROW_BLANK : ROW_ABSENT);
   }
   if (g == G_ARG) {
     const struct Arg * a = &f->arg[i];
@@ -579,6 +733,8 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
 static void row_clear(struct ViewForm * f, int g, size_t i) {
   if (g == G_COL) {
     col_clear(f, &f->col[i]);
+  } else if (g == G_LIST) {
+    list_clear(f, &f->list[i]);
   } else if (g == G_FILTER) {
     filter_clear(f, &f->filter[i]);
   } else if (g == G_SORT) {
@@ -592,6 +748,10 @@ static char * row_at(struct ViewForm * f, int g, size_t i, size_t * size) {
   if (g == G_COL) {
     *size = sizeof f->col[0];
     return (char *)&f->col[i];
+  }
+  if (g == G_LIST) {
+    *size = sizeof f->list[0];
+    return (char *)&f->list[i];
   }
   if (g == G_FILTER) {
     *size = sizeof f->filter[0];
@@ -610,6 +770,7 @@ static char * row_at(struct ViewForm * f, int g, size_t i, size_t * size) {
 static void row_swap(struct ViewForm * f, int g, size_t from, size_t to) {
   union {
     struct Column col;
+    struct List list;
     struct Filter filter;
     struct Sort sort;
     struct Arg arg;
@@ -624,24 +785,134 @@ static void row_swap(struct ViewForm * f, int g, size_t from, size_t to) {
   }
 }
 
-/* Close up a sort's keys: one with no path is none. */
-static void keys_settle(struct ViewForm * f, struct Sort * s) {
+/* Close up the keys of a sort or a list: one with no path is none. */
+static void keys_settle(struct ViewForm * f, struct Key * key, size_t * nkey) {
   size_t k;
-  s->nkey = 0;
+  size_t n = 0;
   for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
-    if (empty(s->key[k].path)) {
-      drop(f, s->key[k].path);
-      s->key[k].path = NULL;
-      s->key[k].descending = 0;
-    } else if (k != s->nkey) {
-      s->key[s->nkey] = s->key[k];
-      s->key[k].path = NULL;
-      s->key[k].descending = 0;
-      s->nkey++;
-    } else {
-      s->nkey++;
+    if (empty(key[k].path)) {
+      drop(f, key[k].path);
+      key[k].path = NULL;
+      key[k].descending = 0;
+      continue;
+    }
+    if (k != n) {
+      key[n] = key[k];
+      key[k].path = NULL;
+      key[k].descending = 0;
+    }
+    n++;
+  }
+  *nkey = n;
+}
+
+/* Close up a filter's bindings: one with nothing in it is none. */
+static void binds_settle(struct ViewForm * f, struct Filter * r) {
+  size_t k;
+  size_t n = 0;
+  for (k = 0; k < GDEFCORE_VIEWDEF_MAX_ARGS; k++) {
+    struct Binding * b = &r->bind[k];
+    if (empty(b->param) && empty(b->arg) && empty(b->constant)) {
+      bind_clear(f, b);
+      continue;
+    }
+    if (k != n) {
+      r->bind[n] = *b;
+      memset(b, 0, sizeof *b);
+    }
+    n++;
+  }
+  r->nbind = n;
+}
+
+/* Whether @p filter, which may be none, declares the parameter @p name. */
+static int declares(const GDEFCORE_Module_Filter * filter, const char * name) {
+  size_t p;
+  for (p = 0; filter != NULL && p < filter->nparams; p++) {
+    if (filter->params[p].name_len == strlen(str(name)) &&
+        memcmp(filter->params[p].name, str(name), filter->params[p].name_len) == 0) {
+      return 1;
     }
   }
+  return 0;
+}
+
+/* One filter row against @p filter, the one it names (NULL when it names
+ * none). 0, or -1 for no memory. */
+static int bind_row(struct ViewForm * f, struct Filter * r,
+    const GDEFCORE_Module_Filter * filter, int add) {
+  size_t k;
+  size_t n = 0;
+  size_t p;
+  for (k = 0; k < r->nbind; k++) {
+    struct Binding * b = &r->bind[k];
+    if (empty(b->arg) && empty(b->constant) && !declares(filter, b->param)) {
+      bind_clear(f, b);
+      continue;
+    }
+    if (k != n) {
+      r->bind[n] = *b;
+      memset(b, 0, sizeof *b);
+    }
+    n++;
+  }
+  r->nbind = n;
+  for (p = 0; add && filter != NULL && p < filter->nparams; p++) {
+    const GDEFCORE_Module_Filter_Param * q = &filter->params[p];
+    for (k = 0; k < r->nbind; k++) {
+      if (strlen(str(r->bind[k].param)) == q->name_len &&
+          memcmp(str(r->bind[k].param), q->name, q->name_len) == 0) {
+        break;
+      }
+    }
+    if (k == r->nbind && r->nbind < GDEFCORE_VIEWDEF_MAX_ARGS) {
+      r->bind[r->nbind].param = copy(f, q->name, q->name_len);
+      if (r->bind[r->nbind].param == NULL) {
+        return -1;
+      }
+      r->nbind++;
+    }
+  }
+  return 0;
+}
+
+int gdefweb_viewform_bind(struct ViewForm * f, GDEFCORE_Catalog * catalog, int add) {
+  GDEFCORE_Host * host = gdefcore_catalog_host(catalog);
+  const GDEFCORE_Module_Filter ** items = NULL;
+  size_t count = 0;
+  size_t i;
+  size_t k;
+  int rc = 0;
+  if (host != NULL) {
+    size_t tenant_len = 0;
+    const uint8_t * tenant = gdefcore_catalog_tenant(catalog, &tenant_len);
+    const GDEFCORE_Result r =
+        gdefcore_module_filters(host, tenant, tenant_len, NULL, &items, &count);
+    if (r != GDEFCORE_OK) {
+      items = NULL;
+      count = 0;
+      rc = r == GDEFCORE_ERR_OOM ? -1 : 0;
+    }
+  }
+  for (i = 0; rc == 0 && i < f->count[G_FILTER]; i++) {
+    struct Filter * r = &f->filter[i];
+    const GDEFCORE_Module_Filter * found = NULL;
+    for (k = 0; !empty(r->name) && k < count; k++) {
+      if (items[k]->name_len == strlen(r->name) &&
+          memcmp(items[k]->name, r->name, items[k]->name_len) == 0) {
+        found = items[k];
+      }
+    }
+    /* A name no enabled module has says nothing of what it declares: a view
+     * whose module is disabled keeps what it binds. */
+    if (empty(r->name) || found != NULL) {
+      rc = bind_row(f, r, found, add);
+    }
+  }
+  if (items != NULL) {
+    gdefcore_module_declared_free(host, items);
+  }
+  return rc;
 }
 
 /* Drop the empty rows of group @p g, apply @p action to it, and close up what
@@ -698,13 +969,17 @@ int gdefweb_viewform_from_body(struct ViewForm * f, const char * body, size_t bo
     i += n + 1;
   }
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FILTERS; i++) {
-    f->filter[i].optional = seen.checks[i] > 0;
+    f->filter[i].optional = seen.optional[i] > 0;
+  }
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
+    f->list[i].optional = seen.list_optional[i] > 0;
+    for (g = 0; g < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; g++) {
+      f->list[i].key[g].descending = seen.list_desc[i][g] > 0;
+    }
   }
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_SORTS; i++) {
     for (g = 0; g < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; g++) {
-      f->sort[i].key[g].descending =
-          seen.checks[GDEFCORE_VIEWDEF_MAX_FILTERS + i * GDEFCORE_VIEWDEF_MAX_SORT_KEYS + g] >
-          0;
+      f->sort[i].key[g].descending = seen.sort_desc[i][g] > 0;
     }
   }
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_ARGS; i++) {
@@ -714,13 +989,24 @@ int gdefweb_viewform_from_body(struct ViewForm * f, const char * body, size_t bo
     settle(f, (int)g, &op);
   }
   for (i = 0; i < f->count[G_SORT]; i++) {
-    keys_settle(f, &f->sort[i]);
+    keys_settle(f, f->sort[i].key, &f->sort[i].nkey);
+  }
+  for (i = 0; i < f->count[G_LIST]; i++) {
+    keys_settle(f, f->list[i].key, &f->list[i].nkey);
+  }
+  for (i = 0; i < f->count[G_FILTER]; i++) {
+    binds_settle(f, &f->filter[i]);
   }
   f->format = format_of(str(f->format_text));
   if (f->format < 0) {
     *unsavable = "the output is page, csv or json";
   } else if (!digits(f->limit)) {
     *unsavable = "the rows in a page are written in digits";
+  }
+  for (i = 0; i < f->count[G_LIST]; i++) {
+    if (!empty(f->list[i].cap) && !digits(f->list[i].cap)) {
+      *unsavable = "a list's cap is written in digits";
+    }
   }
   return 0;
 }
@@ -740,7 +1026,10 @@ const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * f) {
   GDEFCORE_ViewDef * def = &f->def;
   memset(def, 0, sizeof *def);
   memset(f->fields, 0, sizeof f->fields);
+  memset(f->lists, 0, sizeof f->lists);
+  memset(f->list_keys, 0, sizeof f->list_keys);
   memset(f->filters, 0, sizeof f->filters);
+  memset(f->bindings, 0, sizeof f->bindings);
   memset(f->sorts, 0, sizeof f->sorts);
   memset(f->keys, 0, sizeof f->keys);
   memset(f->args, 0, sizeof f->args);
@@ -755,10 +1044,39 @@ const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * f) {
   }
   def->fields = f->fields;
   def->field_count = f->count[G_COL];
+  for (i = 0; i < f->count[G_LIST]; i++) {
+    GDEFCORE_ViewDef_List * out = &f->lists[i];
+    out->size = sizeof *out;
+    member(&out->path, &out->path_len, f->list[i].path);
+    out->cap = digits(f->list[i].cap) ? strtoull(f->list[i].cap, NULL, 10) : 0;
+    for (k = 0; k < f->list[i].nkey; k++) {
+      GDEFCORE_ViewDef_SortKey * key = &f->list_keys[i][k];
+      key->size = sizeof *key;
+      member(&key->path, &key->path_len, f->list[i].key[k].path);
+      key->descending = f->list[i].key[k].descending;
+    }
+    out->sorts = f->list_keys[i];
+    out->sort_count = f->list[i].nkey;
+    member(&out->trim, &out->trim_len, f->list[i].trim);
+    out->optional = f->list[i].optional;
+  }
+  def->lists = f->lists;
+  def->list_count = f->count[G_LIST];
   for (i = 0; i < f->count[G_FILTER]; i++) {
     GDEFCORE_ViewDef_Filter * out = &f->filters[i];
     out->size = sizeof *out;
     member(&out->condition, &out->condition_len, f->filter[i].condition);
+    member(&out->name, &out->name_len, f->filter[i].name);
+    for (k = 0; k < f->filter[i].nbind; k++) {
+      const struct Binding * from = &f->filter[i].bind[k];
+      GDEFCORE_ViewDef_Binding * b = &f->bindings[i][k];
+      b->size = sizeof *b;
+      member(&b->param, &b->param_len, from->param);
+      member(&b->arg, &b->arg_len, from->arg);
+      member(&b->constant, &b->constant_len, from->constant);
+    }
+    out->bindings = f->bindings[i];
+    out->binding_count = f->filter[i].nbind;
     out->optional = f->filter[i].optional;
   }
   def->filters = f->filters;
@@ -908,28 +1226,114 @@ static int draw_columns(struct Page * page, const struct ViewForm * f) {
   return add_button(page, f, G_COL, "Add column");
 }
 
+/* A row's sort keys, and an empty one below them while there is room. */
+static int draw_keys(struct Page * page, const char * group, size_t i, const struct Key * keys,
+    size_t nkey, const char * first) {
+  const size_t shown = nkey < GDEFCORE_VIEWDEF_MAX_SORT_KEYS ? nkey + 1 : nkey;
+  size_t k;
+  char key[32];
+  for (k = 0; k < shown; k++) {
+    snprintf(key, sizeof key, "%s%zu_key%zu_path", group, i, k);
+    if (page_str(page, "<p>") != 0 ||
+        input(page, k == 0 ? first : "Then by", key, keys[k].path, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "%s%zu_key%zu_desc", group, i, k);
+    if (checkbox(page, key, keys[k].descending, "Descending") != 0 ||
+        page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int draw_lists(struct Page * page, const struct ViewForm * f) {
+  size_t i;
+  char key[32];
+  if (page_str(page, "<h2>Lists</h2><p>The settings of a list a column goes through, named by "
+                     "the path up to it. The order and the condition are written with paths from "
+                     "an item; <code>@value</code> is an item of a list of plain values.</p>") != 0) {
+    return -1;
+  }
+  for (i = 0; i < drawn(f, G_LIST); i++) {
+    const struct List * l = &f->list[i];
+    snprintf(key, sizeof key, "list%zu_path", i);
+    if (page_str(page, "<fieldset><p>") != 0 || input(page, "List", key, l->path, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "list%zu_cap", i);
+    if (input(page, "Most items (empty for the site's default)", key, l->cap, 0) != 0 ||
+        row_buttons(page, G_LIST, i, f->count[G_LIST]) != 0 || page_str(page, "</p>") != 0 ||
+        draw_keys(page, "list", i, l->key, l->nkey, "Order by") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "list%zu_trim", i);
+    if (page_str(page, "<p>") != 0 || area(page, "Only items where", key, l->trim, "2") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "list%zu_optional", i);
+    if (checkbox(page, key, l->optional,
+            "Optional: dropped when an argument it uses has no value") != 0 ||
+        page_str(page, "</p></fieldset>") != 0) {
+      return -1;
+    }
+  }
+  return add_button(page, f, G_LIST, "Add list");
+}
+
+static int draw_bindings(struct Page * page, size_t i, const struct Filter * r) {
+  size_t k;
+  char key[32];
+  for (k = 0; k < r->nbind; k++) {
+    const struct Binding * b = &r->bind[k];
+    snprintf(key, sizeof key, "filter%zu_bind%zu_param", i, k);
+    if (page_str(page, "<p>") != 0 || input(page, "Parameter", key, b->param, 1) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "filter%zu_bind%zu_arg", i, k);
+    if (input(page, "Argument", key, b->arg, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "filter%zu_bind%zu_constant", i, k);
+    if (area(page, "or constant", key, b->constant, "1") != 0 || page_str(page, "</p>") != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
 static int draw_filters(struct Page * page, const struct ViewForm * f) {
   size_t i;
   char key[32];
   if (page_str(page, "<h2>Which entries</h2><p>Every filter holds. A condition is written as "
                      "the condition language does: <code>(and (= field.kind \"news\") "
                      "(= field.author $who))</code>. An argument is <code>$name</code> and is "
-                     "declared below.</p>") != 0) {
+                     "declared below. In place of a condition, name a filter a module has; its "
+                     "parameters are listed when the form is next drawn, and each takes an "
+                     "argument or a constant.</p>") != 0) {
     return -1;
   }
   for (i = 0; i < drawn(f, G_FILTER); i++) {
     const struct Filter * r = &f->filter[i];
     snprintf(key, sizeof key, "filter%zu_condition", i);
-    if (page_str(page, "<p>") != 0 || area(page, "Condition", key, r->condition, "3") != 0) {
+    if (page_str(page, "<fieldset><p>") != 0 ||
+        area(page, "Condition", key, r->condition, "3") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "filter%zu_name", i);
+    if (input(page, "or named filter", key, r->name, 0) != 0 || page_str(page, "</p>") != 0 ||
+        draw_bindings(page, i, r) != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "filter%zu_optional", i);
-    if (checkbox(page, key, r->optional,
+    if (page_str(page, "<p>") != 0 ||
+        checkbox(page, key, r->optional,
             "Optional: dropped when an argument it uses has no value") != 0 ||
         (!r->optional && strcmp(str(r->condition), kPublished) == 0 &&
             page_str(page, "<em>The published filter: only published entries are listed.</em> ") !=
                 0) ||
-        row_buttons(page, G_FILTER, i, f->count[G_FILTER]) != 0 || page_str(page, "</p>") != 0) {
+        row_buttons(page, G_FILTER, i, f->count[G_FILTER]) != 0 ||
+        page_str(page, "</p></fieldset>") != 0) {
       return -1;
     }
   }
@@ -938,36 +1342,21 @@ static int draw_filters(struct Page * page, const struct ViewForm * f) {
 
 static int draw_sorts(struct Page * page, const struct ViewForm * f) {
   size_t i;
-  size_t k;
   char key[32];
   if (page_str(page, "<h2>Sorts offered</h2><p>The first is the default.</p>") != 0) {
     return -1;
   }
   for (i = 0; i < drawn(f, G_SORT); i++) {
     const struct Sort * s = &f->sort[i];
-    const size_t nkey = s->nkey < GDEFCORE_VIEWDEF_MAX_SORT_KEYS ? s->nkey + 1 : s->nkey;
     snprintf(key, sizeof key, "sort%zu_name", i);
     if (page_str(page, "<fieldset><p>") != 0 || input(page, "Sort name", key, s->name, 0) != 0) {
       return -1;
     }
     snprintf(key, sizeof key, "sort%zu_label", i);
     if (input(page, "Label", key, s->label, 0) != 0 ||
-        row_buttons(page, G_SORT, i, f->count[G_SORT]) != 0 || page_str(page, "</p>") != 0) {
-      return -1;
-    }
-    for (k = 0; k < nkey; k++) {
-      snprintf(key, sizeof key, "sort%zu_key%zu_path", i, k);
-      if (page_str(page, "<p>") != 0 ||
-          input(page, k == 0 ? "By" : "Then by", key, s->key[k].path, 0) != 0) {
-        return -1;
-      }
-      snprintf(key, sizeof key, "sort%zu_key%zu_desc", i, k);
-      if (checkbox(page, key, s->key[k].descending, "Descending") != 0 ||
-          page_str(page, "</p>") != 0) {
-        return -1;
-      }
-    }
-    if (page_str(page, "</fieldset>") != 0) {
+        row_buttons(page, G_SORT, i, f->count[G_SORT]) != 0 || page_str(page, "</p>") != 0 ||
+        draw_keys(page, "sort", i, s->key, s->nkey, "By") != 0 ||
+        page_str(page, "</fieldset>") != 0) {
       return -1;
     }
   }
@@ -1007,7 +1396,7 @@ int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, int nam
   const int format = f->format < 0 || f->format > 2 ? 0 : f->format;
   if (page_str(page, "<p>") != 0 || input(page, "Name", "name", f->name, named) != 0 ||
       page_str(page, "</p><p>") != 0 || input(page, "Type", "type", f->type, 0) != 0 ||
-      page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_filters(page, f) != 0 ||
+      page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_lists(page, f) != 0 || draw_filters(page, f) != 0 ||
       draw_sorts(page, f) != 0 || draw_args(page, f) != 0 ||
       page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||
       select_of(page, "format", kFormatName, 0, 2, format) != 0 ||

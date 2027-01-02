@@ -101,10 +101,13 @@ program does not call it.
 view definitions), and `/v/<name>` serves one. Writing one takes the
 permission `Edit views`.
 
-The form takes a type, columns (a field path and a heading), filters (a
-condition, and whether it is dropped when an argument it uses has no value),
-the sorts a visitor is offered (a name, a label and up to four keys, each
-ascending or descending), arguments, whether a run gives a page, CSV or JSON,
+The form takes a type, columns (a field path and a heading), the settings of
+the lists those paths go through (the list's path, the most items shown, up to
+four keys for its items' order, a condition on an item and whether that is
+dropped without a value), filters (a condition or a module's named filter, and
+whether it is dropped when an argument it uses has no value), the sorts a
+visitor is offered (a name, a label and up to four keys, each ascending or
+descending), arguments, whether a run gives a page, CSV or JSON,
 the name of a template and the number of rows in a page. Each group draws its
 rows and one empty row; buttons add a row, remove one and move one up, with no
 script, and draw the form again without saving. Enter saves. A row whose text
@@ -113,10 +116,15 @@ takes. A new view starts with the filter that lists published entries only,
 which can be removed. The form lists the type's fields and the operators each
 takes.
 
-A definition can say more than this: a named filter, a rule for a path, checks
-turned off, what a list is trimmed to, actions, a permission. Such a view,
-written in code or brought in by a restore, is shown read-only with all it says,
-and a save is refused, so nothing is dropped from it. It can still be previewed
+A named filter is typed by its name, `module.name`. When the form is drawn
+again, by a button or by a refused save, each parameter of the filter gets a
+row that takes one of the view's arguments or a constant. A row with neither,
+for a parameter the named filter does not have, is dropped. While the module is
+disabled the rows are kept as they are.
+
+A definition can say more than this: a rule for a path, checks turned off,
+actions, a permission. Such a view, written in code or brought in by a
+restore, is shown read-only with all it says, and a save is refused, so nothing is dropped from it. It can still be previewed
 and deleted.
 
 A form carries the revision of the view it was opened at, through every button

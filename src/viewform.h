@@ -33,6 +33,7 @@
 #include <ghoti.io/defiant-web/macros.h>
 #include "adminkit.h"
 
+#include <ghoti.io/defiant-core/entity.h>
 #include <ghoti.io/defiant-core/viewdef.h>
 
 #include <stddef.h>
@@ -76,6 +77,15 @@ int gdefweb_viewform_row_action(const char * action);
  */
 int gdefweb_viewform_from_body(struct ViewForm * form, const char * body, size_t body_len,
     const char * action, const char ** refused, const char ** unsavable);
+
+/**
+ * @brief Set a posted form's bindings against the filters the enabled modules
+ * declare: a binding with neither argument nor constant, whose parameter its
+ * row's filter does not declare, is dropped; with @p add (a redraw), each
+ * declared parameter not yet bound gets a row. A row naming a filter no
+ * enabled module has is left as it is. 0, or -1 for no memory.
+ */
+int gdefweb_viewform_bind(struct ViewForm * form, GDEFCORE_Catalog * catalog, int add);
 
 /** The definition the form says. It and its texts are the form's, valid until
  * the form is destroyed or this is called again. */

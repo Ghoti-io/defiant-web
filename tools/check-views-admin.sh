@@ -360,4 +360,54 @@ plant line-breaks-not-folded $F testViews "$T_ROUND" \
   '      if (value[i] != '"'"'\r'"'"' || i + 1 >= len || value[i + 1] != '"'"'\n'"'"') {' \
   '      if (len > 0) {'
 
+# ---- named filters and lists -----------------------------------------------
+
+T_NAMED='ViewsAdmin.ANamedFilterTakesARowForEachParameterItDeclares'
+T_LIST='ViewsAdmin.ATrimmedAndCappedListShowsWhatItsSettingsSay'
+
+PLANT_NEED_TEXT='is read-only'
+plant list-cap-dropped $F testViews "$T_ROUND" \
+  '    out->cap = digits(f->list[i].cap) ? strtoull(f->list[i].cap, NULL, 10) : 0;' \
+  '    out->cap = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant list-sort-dropped $F testViews "$T_ROUND" \
+  '    out->sort_count = f->list[i].nkey;' \
+  '    out->sort_count = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant trim-dropped $F testViews "$T_ROUND" \
+  '    member(&out->trim, &out->trim_len, f->list[i].trim);' \
+  '    member(&out->trim, &out->trim_len, NULL);'
+PLANT_NEED_TEXT='is read-only'
+plant list-optional-dropped $F testViews "$T_ROUND" \
+  '    out->optional = f->list[i].optional;' \
+  '    out->optional = 0;'
+PLANT_NEED_TEXT='is read-only'
+plant binding-constant-dropped $F testViews "$T_ROUND" \
+  '      member(&b->constant, &b->constant_len, from->constant);' \
+  '      member(&b->constant, &b->constant_len, NULL);'
+
+# A list's cap that is not a number is read as 0.
+PLANT_NEED_TEXT='written in digits'
+plant bad-list-cap-read-as-0 $F testViews "$T_LIST" \
+  '    if (!empty(f->list[i].cap) && !digits(f->list[i].cap)) {' \
+  '    if (0) {'
+
+# A redraw offers no row for a parameter.
+PLANT_NEED_TEXT='filter1_bind0_param'
+plant parameters-not-offered $V testViews "$T_NAMED" \
+  '    if (d != NULL && gdefweb_viewform_bind(d, c->catalog, 1) != 0) {' \
+  '    if (d != NULL && gdefweb_viewform_bind(d, c->catalog, 0) != 0) {'
+
+# An empty binding the filter does not declare stays.
+PLANT_NEED_TEXT='filter1_bind1_param'
+plant stale-binding-kept $F testViews "$T_NAMED" \
+  '    if (empty(b->arg) && empty(b->constant) && !declares(filter, b->param)) {' \
+  '    if (0 && !declares(filter, b->param)) {'
+
+# The bindings of a filter no module has are dropped with it.
+PLANT_NEED_TEXT='filter1_bind1_param'
+plant disabled-module-loses-bindings $F testViews "$T_NAMED" \
+  '    if (empty(r->name) || found != NULL) {' \
+  '    if (1) {'
+
 plant_finish

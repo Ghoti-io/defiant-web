@@ -22,7 +22,7 @@
  * @file
  *
  * Views in the browser (CAP-2). /admin/views lists the stored view definitions
- * and draws one form for a view (viewform.h): its type, columns, filters,
+ * and draws one form for a view (viewform.h): its type, columns, lists, filters,
  * sorts, arguments, what a run gives, the template and the page size, with the
  * type's fields and the operators each takes written beside it. Every action is
  * a signed form that works with scripts off. A save is one changeset that the
@@ -801,6 +801,9 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
       result = refused_page(c, entity[0] != '\0' ? route_name : "new", refused, out);
       goto done;
     }
+    if (gdefweb_viewform_bind(d, c->catalog, 0) != 0) {
+      goto done;
+    }
     if (!valid) {
       notice = save ? "Not saved: the form was out of date. Nothing was changed. Compare "
                       "with the stored view before saving."
@@ -836,6 +839,10 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
     }
   }
   if (!save || reason != NULL || notice != NULL) {
+    /* A redraw offers each parameter of a named filter that is not bound. */
+    if (d != NULL && gdefweb_viewform_bind(d, c->catalog, 1) != 0) {
+      goto done;
+    }
     result = form_page(c, d, entity, route_name, stored, valid ? token : NULL, reason, notice, 0,
         NULL, 0, out);
     goto done;
