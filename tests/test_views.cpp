@@ -567,7 +567,7 @@ class ViewsAdmin : public Edge {
   }
 
   Reply SaveNew(const std::string & cookie, const Fields & fields) {
-    return SaveForm("/admin/views/new", cookie, fields);
+    return SaveForm("/admin/views/+new", cookie, fields);
   }
 
   /* A view of recipes named @p name, and @p more of it. */
@@ -1120,13 +1120,13 @@ TEST_F(ViewsAdmin, AnEditorBuildsAViewAndItsPublicPageShowsTheRowsThePrincipalMa
   Recipe("Soup");
   Recipe("Stew");
   { Reply l = Get("/admin/views", ada_); EXPECT_TRUE(Has(l.body, "There is no view yet.")) << l.body; }
-  Reply blank = Get("/admin/views/new", ada_);
+  Reply blank = Get("/admin/views/+new", ada_);
   EXPECT_TRUE(Has(blank.body, "<textarea name=\"filter0_condition\" rows=\"3\" cols=\"60\">\n"
                               "(= state &quot;published&quot;)</textarea>"))
       << "a new view has the published filter: " << blank.body;
   EXPECT_TRUE(Has(blank.body, "The published filter")) << blank.body;
   EXPECT_TRUE(Has(blank.body, "value=\"remove-filter-0\"")) << "and it can be removed";
-  const size_t form = blank.body.find("action=\"/admin/views/new\"");
+  const size_t form = blank.body.find("action=\"/admin/views/+new\"");
   ASSERT_NE(std::string::npos, form);
   EXPECT_EQ(blank.body.find("<button type=\"submit\" name=\"do\" value=\"save\">", form),
       blank.body.find("<button ", form))
@@ -1136,7 +1136,7 @@ TEST_F(ViewsAdmin, AnEditorBuildsAViewAndItsPublicPageShowsTheRowsThePrincipalMa
   EXPECT_EQ("/admin/views/recipes", HeaderValue(made, "Location"));
   EXPECT_TRUE(Has(Get("/admin/views", ada_).body, "href=\"/admin/views/recipes\""));
   Reply edit = Get("/admin/views/recipes", ada_);
-  EXPECT_TRUE(Has(edit.body, "name=\"name\" value=\"recipes\" readonly"));
+  EXPECT_TRUE(Has(edit.body, "name=\"name\" value=\"recipes\">"));
   EXPECT_TRUE(Has(edit.body, "name=\"col0_field\" value=\"title\""));
   EXPECT_TRUE(Has(edit.body, "value=\"save\"")) << "what the form made, it can save: " << edit.body;
   EXPECT_FALSE(Has(edit.body, "fieldset disabled"));
@@ -1192,8 +1192,8 @@ TEST_F(ViewsAdmin, ARefusedSaveShowsTheCoresReasonAndGivesWhatWasTypedBack) {
   EXPECT_TRUE(Has(long_.body, ("name=\"col0_label\" value=\"" + label + "\"").c_str()))
       << "never cut";
   /* A browser cannot send a line break in a one-line input; a post that does is refused. */
-  Reply form = Get("/admin/views/new", ada_);
-  Reply lines = PostRaw("/admin/views/new", ada_, "token=" + TokenOf(form.body, "save") +
+  Reply form = Get("/admin/views/+new", ada_);
+  Reply lines = PostRaw("/admin/views/+new", ada_, "token=" + TokenOf(form.body, "save") +
       "&do=save&name=recipes" + Form("&col0_field=title&col0_label=two%0Alines"));
   EXPECT_TRUE(Has(lines.body, "Not saved: a value of one line holds a line break")) << lines.body;
   Reply format = with({{"format", "xml"}});
@@ -1216,15 +1216,15 @@ TEST_F(ViewsAdmin, WhoMayEditViewsDecidesWhatIsThereAndAnAreaWithoutItSeesNothin
   const std::string reader = Person("nina", false);
   const std::string maker = Person("max", true);
   EXPECT_TRUE(NotThere(Get("/admin/views", reader)));
-  EXPECT_TRUE(NotThere(Get("/admin/views/new", reader)));
-  Reply form = Get("/admin/views/new", maker);
+  EXPECT_TRUE(NotThere(Get("/admin/views/+new", reader)));
+  Reply form = Get("/admin/views/+new", maker);
   ASSERT_FALSE(NotThere(form)) << "a holder of the permission has the page";
   const std::string plain = "&do=save&name=recipes" + Form("&col0_field=title");
-  EXPECT_EQ(404, PostRaw("/admin/views/new", reader,
+  EXPECT_EQ(404, PostRaw("/admin/views/+new", reader,
       "token=" + TokenOf(form.body, "save") + plain).status)
       << "a token taken from another person's form is no way in";
   EXPECT_TRUE(NotThere(Get("/admin/views/recipes", maker))) << "and nothing was written";
-  EXPECT_EQ(303, PostRaw("/admin/views/new", maker,
+  EXPECT_EQ(303, PostRaw("/admin/views/+new", maker,
       "token=" + TokenOf(form.body, "save") + plain).status);
   EXPECT_TRUE(NotThere(Get("/admin/views/recipes", reader)));
   EXPECT_FALSE(NotThere(Get("/admin/views/recipes", maker)));
@@ -2170,7 +2170,7 @@ TEST_F(ViewsAdmin, ANamedFilterTakesARowForEachParameterItDeclares) {
   /* A button draws a row for each parameter. */
   Fields typed = start;
   typed.push_back({"filter1_name", "pick.only"});
-  const Reply blank = Get("/admin/views/new", ada_);
+  const Reply blank = Get("/admin/views/+new", ada_);
   Reply page = Press(Press(blank.body, "add-filter", ada_).body, "add-col", ada_, typed);
   EXPECT_TRUE(Has(page.body, "name=\"filter1_bind0_param\" value=\"course\" readonly"))
       << page.body;
@@ -2332,6 +2332,101 @@ TEST_F(ViewsAdmin, ARowButtonSavesNothingAndKeepsTheBaseRevision) {
   }
 }
 
+/* A changed name, with the present one typed, renames the stored view: the
+ * same entity, served under the new name only. */
+TEST_F(ViewsAdmin, ARenameKeepsTheViewAndFreesTheOldName) {
+  Open();
+  Recipe("Soup");
+  ASSERT_EQ(303, SaveNew(ada_, Recipes()).status);
+  const std::string id = ViewId("recipes");
+  ASSERT_FALSE(id.empty());
+  const std::string stored = Stored("recipes");
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  EXPECT_TRUE(Has(edit.body, "name=\"name\" value=\"recipes\">")) << edit.body;
+  EXPECT_TRUE(Has(edit.body, "<code>/v/recipes</code> stops answering")) << edit.body;
+  EXPECT_FALSE(Has(Get("/admin/views/+new", ada_).body, "name=\"old_name\""));
+
+  /* Without the present name, or with another, nothing changes. */
+  for (const char * typed : {"", "dishes", "recipe", "Recipes"}) {
+    const Reply no = Press(edit.body, "save", ada_, {{"name", "dishes"}, {"old_name", typed}});
+    EXPECT_EQ(200, no.status) << "a rename without the present name: " << typed << no.body;
+    EXPECT_TRUE(Has(no.body, "type its present name")) << typed << no.body;
+    EXPECT_EQ(stored, Stored("recipes")) << typed;
+    EXPECT_TRUE(ViewId("dishes").empty()) << typed;
+    EXPECT_TRUE(Has(no.body, "action=\"/admin/views/recipes\"")) << typed << no.body;
+    EXPECT_TRUE(Has(no.body, "name=\"name\" value=\"dishes\">")) << typed << no.body;
+    EXPECT_FALSE(Has(no.body, "action=\"/admin/views/dishes\"")) << typed << no.body;
+    EXPECT_TRUE(Has(no.body, "href=\"/v/recipes\"")) << typed << no.body;
+  }
+  /* A row button keeps what was typed for it. */
+  const Reply button =
+      Press(edit.body, "add-col", ada_, {{"name", "dishes"}, {"old_name", "recipes"}});
+  EXPECT_TRUE(Has(button.body, "name=\"old_name\" value=\"recipes\">")) << button.body;
+  EXPECT_EQ(stored, Stored("recipes"));
+
+  const Reply renamed = Press(button.body, "save", ada_);
+  ASSERT_EQ(303, renamed.status) << renamed.body;
+  EXPECT_EQ("/admin/views/dishes", HeaderValue(renamed, "Location"));
+  ASSERT_EQ(id, ViewId("dishes")) << "the entity the view had";
+  EXPECT_TRUE(ViewId("recipes").empty()) << "no second view";
+  EXPECT_TRUE(Has(Get("/v/dishes", ada_).body, "<td>Soup</td>"));
+  EXPECT_EQ(404, Get("/v/recipes", ada_).status);
+  EXPECT_TRUE(NotThere(Get("/admin/views/recipes", ada_)));
+
+  /* A name another view has is the core's to refuse; the form still posts to
+   * the view's own page, where another name is then taken. */
+  ASSERT_EQ(303, SaveNew(ada_, Of("other", {{"col0_field", "title"}})).status);
+  const std::string other = Stored("other");
+  const Reply second = Get("/admin/views/dishes", ada_);
+  const Reply taken =
+      Press(second.body, "save", ada_, {{"name", "other"}, {"old_name", "dishes"}});
+  EXPECT_EQ(200, taken.status) << taken.body;
+  EXPECT_TRUE(Has(taken.body, "Not saved: ")) << taken.body;
+  EXPECT_TRUE(Has(taken.body, "action=\"/admin/views/dishes\"")) << taken.body;
+  EXPECT_EQ(other, Stored("other"));
+  EXPECT_EQ(id, ViewId("dishes"));
+  const Reply soups = Press(taken.body, "save", ada_, {{"name", "soups"}});
+  ASSERT_EQ(303, soups.status) << soups.body;
+  EXPECT_EQ(id, ViewId("soups"));
+
+  /* A view code called `new` is a view; a new one is made at `+new`. */
+  Def built;
+  Save("new", built);
+  const std::string its = ViewId("new");
+  const Reply page = Get("/admin/views/new", ada_);
+  ASSERT_TRUE(Has(page.body, "action=\"/admin/views/new\"")) << page.body;
+  EXPECT_TRUE(Has(page.body, "value=\"delete\"")) << page.body;
+  SavedUnchanged("new");
+  const Reply moved =
+      Press(Get("/admin/views/new", ada_).body, "save", ada_,
+          {{"name", "old"}, {"old_name", "new"}});
+  ASSERT_EQ(303, moved.status) << moved.body;
+  EXPECT_EQ(its, ViewId("old"));
+  EXPECT_TRUE(NotThere(Get("/admin/views/new", ada_)));
+  ASSERT_EQ(303, SaveNew(ada_, Of("new", {{"col0_field", "title"}})).status);
+  EXPECT_NE(its, ViewId("new"));
+
+  /* Renaming a view with checks off is confirmed as any save of it is, by the
+   * new name. */
+  Grant("admin", GDEFCORE_VIEW_UNCHECKED_LABEL);
+  ASSERT_EQ(303, Press(SaveNew(ada_, Of("open", {{"col0_field", "title"}, {"unchecked", "1"}})).body,
+                     "save", ada_, {{"confirm_name", "open"}})
+                     .status);
+  const std::string open = ViewId("open");
+  const Reply asked = Press(Get("/admin/views/open", ada_).body, "save", ada_,
+      {{"name", "wide"}, {"old_name", "open"}});
+  ASSERT_TRUE(Asks(asked)) << asked.body;
+  EXPECT_TRUE(Has(asked.body, "View `wide`: access checks are off")) << asked.body;
+  EXPECT_TRUE(ViewId("wide").empty());
+  const Reply early = Press(asked.body, "save", ada_, {{"confirm_name", "open"}});
+  ASSERT_TRUE(Asks(early)) << early.body;
+  EXPECT_TRUE(ViewId("wide").empty());
+  const Reply done = Press(early.body, "save", ada_, {{"confirm_name", "wide"}});
+  ASSERT_EQ(303, done.status) << done.body;
+  EXPECT_EQ(open, ViewId("wide"));
+  EXPECT_TRUE(ViewId("open").empty());
+}
+
 /* A save that turns access checks off stores nothing until what the core says it
  * does has been shown and sent back with the view's name typed. */
 TEST_F(ViewsAdmin, ChecksOffIsSavedOnlyAfterItsLinesAreShownAndTheNameTyped) {
@@ -2486,7 +2581,7 @@ TEST_F(ViewsAdmin, RowsAreAddedRemovedAndMovedInOrder) {
     }
     return out;
   };
-  const Reply blank = Get("/admin/views/new", ada_);
+  const Reply blank = Get("/admin/views/+new", ada_);
   EXPECT_FALSE(Has(blank.body, "name=\"col1_field\"")) << "one empty row";
   Reply page = Press(blank.body, "add-col", ada_, {{"col0_field", "title"}});
   page = Press(page.body, "add-col", ada_, {{"col1_field", "course"}});
@@ -2552,7 +2647,7 @@ TEST_F(ViewsAdmin, RowsAreAddedRemovedAndMovedInOrder) {
 /* A post that no drawn form makes: every pair is accounted for. */
 TEST_F(ViewsAdmin, APostTheFormHasNoPlaceForIsRefused) {
   Open();
-  const Reply form = Get("/admin/views/new", ada_);
+  const Reply form = Get("/admin/views/+new", ada_);
   const std::string token = "token=" + TokenOf(form.body, "save") + "&do=save&name=recipes";
   const std::pair<const char *, const char *> bad[] = {
       {"&published=1", "a field it does not have"},
@@ -2586,7 +2681,7 @@ TEST_F(ViewsAdmin, APostTheFormHasNoPlaceForIsRefused) {
       {"&confirm_lines=a&confirm_lines=b", "a field twice"},
   };
   for (const auto & one : bad) {
-    const Reply r = PostRaw("/admin/views/new", ada_,
+    const Reply r = PostRaw("/admin/views/+new", ada_,
         token + Form(std::string("&col0_field=title") + one.first));
     EXPECT_EQ(200, r.status) << one.first;
     EXPECT_TRUE(Has(r.body, "Not saved: ")) << one.first << r.body;
@@ -2594,7 +2689,7 @@ TEST_F(ViewsAdmin, APostTheFormHasNoPlaceForIsRefused) {
     EXPECT_TRUE(NotThere(Get("/admin/views/recipes", ada_))) << one.first;
   }
   /* A missing index hides nothing after it. */
-  const Reply gap = PostRaw("/admin/views/new", ada_,
+  const Reply gap = PostRaw("/admin/views/+new", ada_,
       token + Form("&col0_field=title&col5_field=course"));
   ASSERT_EQ(303, gap.status) << gap.body;
   EXPECT_TRUE(Has(Get("/admin/views/recipes", ada_).body, "name=\"col1_field\" value=\"course\""));

@@ -103,8 +103,12 @@ const char * gdefweb_viewform_confirm_lines(const struct ViewForm * form);
 /** The name a post typed to confirm; never NULL. */
 const char * gdefweb_viewform_confirm_name(const struct ViewForm * form);
 
-/** Draw the form's inputs and row buttons; with @p named the name is
- * read-only. 0, or -1. */
-int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * form, int named);
+/** The present name a post typed to rename the view; never NULL. */
+const char * gdefweb_viewform_old_name(const struct ViewForm * form);
+
+/** Draw the form's inputs and row buttons. @p served is the name the view is
+ * stored under, or NULL for a new one; a stored one has the input a rename
+ * takes. 0, or -1. */
+int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * form, const char * served);
 
 #endif

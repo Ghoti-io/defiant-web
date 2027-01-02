@@ -137,6 +137,12 @@ second saves it, when the view's name is typed and the change is still the one
 that was shown; otherwise the lines are shown again. Without the permission
 the first step is refused.
 
+A view's name can be changed in its form. A changed name is saved only with the
+present one typed in the box beside it. The view stays the one it was, so its
+history and what is granted on it stay with it; `/v/<old name>` stops answering,
+and layouts, menus and links that name the old one are not rewritten and show
+nothing. A new view is made at `/admin/views/+new`, so no name is reserved.
+
 A form carries the revision of the view it was opened at, through every button
 and every refusal. If someone else has saved the view since, it is not saved:
 open the view again.

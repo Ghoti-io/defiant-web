@@ -33,7 +33,9 @@
  * core validates, so a refusal comes back with the core's words and the form is
  * drawn again with what was typed. A row button draws the form again and saves
  * nothing, and every redraw of a posted form carries the token it was posted
- * with, so the revision it was opened at still holds.
+ * with, so the revision it was opened at still holds. A stored view's name can
+ * be changed, with the present one typed: the same view, renamed. A new view's
+ * form is at /admin/views/+new, which is no view's name.
  *
  * A stored definition may say more than the form can. It is shown read-only
  * and is not saved from here: the form is filled from it, a definition is built
@@ -67,6 +69,8 @@
 #include <string.h>
 
 #define VIEWS_BASE "/admin/views"
+/* The address of the form of a new view. No view has a `+` in its name. */
+#define VIEWS_NEW "+new"
 #define SAVE_BUTTON "<p><button type=\"submit\" name=\"do\" value=\"save\">Save</button></p>"
 #define VIEWS_NAME_MAX 64
 /* A value of a query, and of an argument: the most a visitor may send. */
@@ -612,20 +616,20 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
     }
     /* Save is the form's first button, which is what Enter presses. */
     if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
-        page_esc(&page, entity[0] != '\0' ? stored_name : "new",
-            entity[0] != '\0' ? strlen(stored_name) : 3) != 0 ||
+        page_esc(&page, entity[0] != '\0' ? stored_name : VIEWS_NEW,
+            entity[0] != '\0' ? strlen(stored_name) : sizeof VIEWS_NEW - 1) != 0 ||
         page_str(&page, "\">") != 0 ||
         (token != NULL ? page_token(&page, token)
                        : hidden_token(c, &page, "view-save", target)) != 0 ||
         (lines != NULL && confirm_block(&page, lines) != 0) ||
         page_str(&page, SAVE_BUTTON) != 0 ||
-        gdefweb_viewform_draw(&page, d, entity[0] != '\0') != 0 ||
+        gdefweb_viewform_draw(&page, d, entity[0] != '\0' ? stored_name : NULL) != 0 ||
         page_str(&page, SAVE_BUTTON "</form>") != 0) {
       goto fail;
     }
   } else {
     if (read_only_note(c, &page, def) != 0 || page_str(&page, "<fieldset disabled>") != 0 ||
-        gdefweb_viewform_draw(&page, d, 1) != 0 || page_str(&page, "</fieldset>") != 0) {
+        gdefweb_viewform_draw(&page, d, stored_name) != 0 || page_str(&page, "</fieldset>") != 0) {
       goto fail;
     }
   }
@@ -694,7 +698,7 @@ static int list_page(struct Ctx * c, struct GDEFWEB_Admin_Reply * out) {
   memset(&page, 0, sizeof page);
   page.alloc = c->alloc;
   if (page_begin(&page, "Views") != 0 || page_str(&page, "<h1>Views</h1>") != 0 ||
-      page_str(&page, "<p><a href=\"" VIEWS_BASE "/new\">New view</a></p>") != 0) {
+      page_str(&page, "<p><a href=\"" VIEWS_BASE "/" VIEWS_NEW "\">New view</a></p>") != 0) {
     goto fail;
   }
   if (gdefcore_viewdef_names(c->catalog, &names, &count) != GDEFCORE_OK) {
@@ -773,13 +777,14 @@ static int refused_page(struct Ctx * c, const char * route_name, const char * wh
   return take_page(&page, out);
 }
 
-/* Stage and apply @p def: 0, 1 with the core's words in @p why, or -1. One that
+/* Stage and apply @p def, as the view now called @p old_name or, when that is
+ * NULL, as a new one: 0, 1 with the core's words in @p why, or -1. One that
  * turns checks off is applied only when @p shown is the confirmation the core
  * gives for it now and @p typed is its name; else nothing is applied, the
  * answer is 2, and @p out_lines receives that text, to be freed with
  * gdefcore_text_free(), with why it was not taken in @p out_notice. */
-static int store(struct Ctx * c, const GDEFCORE_ViewDef * def, const char * shown,
-    const char * typed, char ** out_lines, const char ** out_notice, char * why,
+static int store(struct Ctx * c, const char * old_name, const GDEFCORE_ViewDef * def,
+    const char * shown, const char * typed, char ** out_lines, const char ** out_notice, char * why,
     size_t why_cap) {
   GDEFCORE_Changeset * cs = NULL;
   size_t who_n = 0;
@@ -790,7 +795,9 @@ static int store(struct Ctx * c, const GDEFCORE_ViewDef * def, const char * show
     return -1;
   }
   gdefcore_changeset_set_request(cs, c->request);
-  r = gdefcore_viewdef_stage(cs, def);
+  /* An edit keeps the view's entity, under the same name or another. */
+  r = old_name != NULL ? gdefcore_viewdef_rename(cs, old_name, strlen(old_name), def)
+                       : gdefcore_viewdef_stage(cs, def);
   if (r == GDEFCORE_OK && checks_off(def)) {
     char * lines = NULL;
     size_t n = 0;
@@ -848,6 +855,7 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
   const int save = strcmp(action, "save") == 0;
   uint64_t base = 0;
   int editable = 1;
+  int renamed = 0;
   int valid = 0;
   int result = -1;
   int rc;
@@ -877,7 +885,7 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
       goto done;
     }
     if (refused != NULL) {
-      result = refused_page(c, entity[0] != '\0' ? route_name : "new", refused, out);
+      result = refused_page(c, entity[0] != '\0' ? route_name : VIEWS_NEW, refused, out);
       goto done;
     }
     if (gdefweb_viewform_bind(d, c->catalog, 0) != 0) {
@@ -896,22 +904,17 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
       reason = "a view of that name exists already; open it to change it";
     } else {
       reason = unsavable;
+      renamed = entity[0] != '\0' && strcmp(gdefweb_viewform_name(d), route_name) != 0;
+      if (reason == NULL && renamed && strcmp(gdefweb_viewform_old_name(d), route_name) != 0) {
+        reason = "to rename the view, type its present name in the box for that";
+      }
     }
   }
   if (save && reason == NULL && notice == NULL) {
     built = gdefweb_viewform_def(d);
-    if (entity[0] != '\0') {
-      /* An edit keeps the name the view has; the form shows it and cannot
-       * change it. */
-      GDEFCORE_ViewDef kept = *built;
-      kept.name = route_name;
-      kept.name_len = strlen(route_name);
-      rc = store(c, &kept, gdefweb_viewform_confirm_lines(d), gdefweb_viewform_confirm_name(d),
-          &lines, &notice, why, sizeof why);
-    } else {
-      rc = store(c, built, gdefweb_viewform_confirm_lines(d), gdefweb_viewform_confirm_name(d),
-          &lines, &notice, why, sizeof why);
-    }
+    rc = store(c, entity[0] != '\0' ? route_name : NULL, built,
+        gdefweb_viewform_confirm_lines(d), gdefweb_viewform_confirm_name(d), &lines, &notice,
+        why, sizeof why);
     if (rc < 0) {
       goto done;
     }
@@ -931,8 +934,8 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
   say(c->catalog, c->request, GDEFCORE_MESSAGE_STATUS, "Saved.");
   {
     char loc[VIEWS_NAME_MAX + sizeof VIEWS_BASE + 4];
-    snprintf(loc, sizeof loc, VIEWS_BASE "/%.*s", VIEWS_NAME_MAX,
-        entity[0] != '\0' ? route_name : gdefweb_viewform_name(d));
+    /* The core took the name, so it is one a path can hold. */
+    snprintf(loc, sizeof loc, VIEWS_BASE "/%.*s", VIEWS_NAME_MAX, gdefweb_viewform_name(d));
     result = redirect_to(out, loc);
   }
 done:
@@ -1034,12 +1037,13 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
     return is_get ? list_page(&c, out) : unknown_admin(method, out);
   }
   seg = path + sizeof VIEWS_BASE;
-  if (!name_segment_ok(seg, strlen(seg))) {
+  /* Asked before the segment is checked as a name, which it cannot be. */
+  const int is_new = strcmp(seg, VIEWS_NEW) == 0;
+  if (!is_new && !name_segment_ok(seg, strlen(seg))) {
     return unknown_admin(method, out);
   }
-  memcpy(name, seg, strlen(seg) + 1);
+  snprintf(name, sizeof name, "%s", seg);
   {
-    const int is_new = strcmp(name, "new") == 0;
     GDEFCORE_ViewDef * def = NULL;
     char action[32];
     int unfit = 0;

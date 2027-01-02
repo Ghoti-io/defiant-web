@@ -126,6 +126,7 @@ struct ViewForm {
    * Neither is part of the definition. */
   char * confirm_lines;
   char * confirm_name;
+  char * old_name; /* the view's present name, typed to rename it */
   struct Column col[GDEFCORE_VIEWDEF_MAX_FIELDS];
   struct List list[GDEFCORE_VIEWDEF_MAX_LISTS];
   struct Filter filter[GDEFCORE_VIEWDEF_MAX_FILTERS];
@@ -263,6 +264,7 @@ void gdefweb_viewform_destroy(struct ViewForm * f) {
   drop(f, f->permission);
   drop(f, f->confirm_lines);
   drop(f, f->confirm_name);
+  drop(f, f->old_name);
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_RULES; i++) {
     rule_clear(f, &f->rule[i]);
   }
@@ -594,6 +596,8 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
     slot->text = &f->limit;
   } else if (strcmp(name, "permission") == 0) {
     slot->text = &f->permission;
+  } else if (strcmp(name, "old_name") == 0) {
+    slot->text = &f->old_name;
   } else if (strcmp(name, "confirm_name") == 0) {
     slot->text = &f->confirm_name;
   } else if (strcmp(name, "confirm_lines") == 0) {
@@ -1258,6 +1262,10 @@ const char * gdefweb_viewform_confirm_name(const struct ViewForm * f) {
   return str(f->confirm_name);
 }
 
+const char * gdefweb_viewform_old_name(const struct ViewForm * f) {
+  return str(f->old_name);
+}
+
 /* ---- drawing -------------------------------------------------------------- */
 
 static int esc(struct Page * page, const char * s) {
@@ -1575,10 +1583,28 @@ static int draw_access(struct Page * page, const struct ViewForm * f) {
   return add_button(page, f, G_ACTION, "Add action");
 }
 
-int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, int named) {
+/* The name, and for the view stored as @p served what renaming it takes. */
+static int draw_name(struct Page * page, const struct ViewForm * f, const char * served) {
+  if (page_str(page, "<p>") != 0 || input(page, "Name", "name", f->name, 0) != 0 ||
+      page_str(page, "</p>") != 0) {
+    return -1;
+  }
+  if (served == NULL) {
+    return 0;
+  }
+  return page_str(page, "<p>") != 0 ||
+                 input(page, "Present name, typed to rename the view", "old_name", f->old_name,
+                     0) != 0 ||
+                 page_str(page, "</p><p>After a rename <code>/v/") != 0 || esc(page, served) != 0 ||
+                 page_str(page, "</code> stops answering, and placements naming it show nothing."
+                                "</p>") != 0
+             ? -1
+             : 0;
+}
+
+int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, const char * served) {
   const int format = f->format < 0 || f->format > 2 ? 0 : f->format;
-  if (page_str(page, "<p>") != 0 || input(page, "Name", "name", f->name, named) != 0 ||
-      page_str(page, "</p><p>") != 0 || input(page, "Type", "type", f->type, 0) != 0 ||
+  if (draw_name(page, f, served) != 0 || page_str(page, "<p>") != 0 || input(page, "Type", "type", f->type, 0) != 0 ||
       page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_lists(page, f) != 0 || draw_filters(page, f) != 0 ||
       draw_sorts(page, f) != 0 || draw_args(page, f) != 0 || draw_access(page, f) != 0 ||
       page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||

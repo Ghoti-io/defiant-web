@@ -450,4 +450,20 @@ plant preview-off-not-asked $V testViews "$T_PREVIEW_OFF" \
   '  if (0 && checks_off(def)) {
     int allowed = 0;'
 
+# ---- rename ----------------------------------------------------------------
+
+T_RENAME='ViewsAdmin.ARenameKeepsTheViewAndFreesTheOldName'
+
+# A view is renamed with nothing typed to say so.
+PLANT_NEED_TEXT='a rename without the present name'
+plant rename-without-the-name $V testViews "$T_RENAME" \
+  '      if (reason == NULL && renamed && strcmp(gdefweb_viewform_old_name(d), route_name) != 0) {' \
+  '      if (0 && reason == NULL && renamed) {'
+
+# A changed name saves a second view beside the first.
+PLANT_NEED_TEXT='the entity the view had'
+plant rename-as-a-new-save $V testViews "$T_RENAME" \
+  '  r = old_name != NULL ? gdefcore_viewdef_rename(cs, old_name, strlen(old_name), def)' \
+  '  r = old_name == def->name ? gdefcore_viewdef_rename(cs, old_name, strlen(old_name), def)'
+
 plant_finish

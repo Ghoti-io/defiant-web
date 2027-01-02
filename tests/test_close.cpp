@@ -373,8 +373,8 @@ TEST_F(Close, ADeveloperDeclaresTwoTypesAndAnEditorRunsThemFromTheBrowser) {
   /* ---- 3. a view of the trips, read as a public page --------------------------------------- */
   {
     SCOPED_TRACE("the view as a page");
-    Reply form = Get("/admin/views/new", ada_);
-    Reply made = PostRaw("/admin/views/new", ada_,
+    Reply form = Get("/admin/views/+new", ada_);
+    Reply made = PostRaw("/admin/views/+new", ada_,
         "token=" + TokenOf(form.body, "save") +
             "&do=save&name=trips&type=site.trip&col0_field=title&col0_label=Trip"
             "&filter0_condition=%28%3D+state+%22published%22%29"
