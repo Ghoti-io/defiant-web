@@ -117,7 +117,7 @@ The form holds every member of a view definition:
 | Group | What a row, or the input, says |
 | --- | --- |
 | Name and type | 1 to 64 of `a-z`, `0-9`, `-` and `_`; the type listed |
-| Columns | a field path and a heading; 64 |
+| Columns | a field path, a heading, and for a CSV or JSON view a value template and whether it runs for each item of a list; 64 |
 | Lists | the list's path, the most items shown, up to four keys for the items' order, a condition on an item and whether that is dropped without a value; 32 |
 | Filters | a condition, or a module's named filter with its bindings, and whether it is dropped when an argument it uses has no value; 16 |
 | Sorts | a name, a label and up to four keys, each ascending or descending; 8 |
@@ -153,7 +153,8 @@ operators each takes, the record facts, `@value`, the paths through a
 reference, the reverse steps into the type, the named paths and named filters
 of the enabled modules, and the lists. The inputs for a type, a template, a
 column, a sort key, a list, a path rule and a named filter offer the same to
-choose from. "Show paths" draws them for a type just typed. Closed types and
+choose from, and a column's value template offers the published `core.viewvalue`
+templates. "Show paths" draws them for a type just typed. Closed types and
 fields, an account's `password` and `epoch_id` among them, and fields an access
 callback governs are not listed. Paths more than one reference away and the
 keys of a list's order are not listed either. What is not listed may still be
@@ -204,6 +205,13 @@ permissions would, so a preview of it takes `core.view.unchecked` on the view.
 It is shown in a sandboxed frame: what a template prints runs and posts
 nothing on the admin page.
 
+A preview of a CSV or JSON view also shows the first 64 KiB of the file, as
+text, so what its value templates print is seen before the view is published,
+and says when the file is cut for display. Where the file is refused, the
+reason is shown; where none is written for this reader, the page says that
+either they may not export these records or a value template the view names is
+gone or is of another kind.
+
 `/v/<name>` runs the published view for whoever asks. The query carries the
 arguments, `sort` and `page`; it sets no cap and no row budget. A page is the
 site's shell around what the view's template drew. A CSV or JSON view is sent
@@ -216,6 +224,7 @@ as a download and needs the `export` permission. The answers are:
   bytes, which is never left out;
 - 422 with the reason where the result is over the site's row budget, more
   than one run holds, or a page its template cannot finish;
+- 422 where a column's value template fails in a file, naming the column;
 - 422 where a value does not read as its argument's type, naming the argument.
   A page still has its form, with no row, so the value can be put right. A name
   that is no argument of the view is ignored.
@@ -231,6 +240,12 @@ kind, or a classification), `/admin/templates/<name>` edits one (Validate,
 Preview, Save with the template's name typed), and
 `/admin/templates/<name>/history` lists its revisions and reverts the latest. A
 template the principal may not edit is answered like one that does not exist.
+
+`/admin/templates/+new` makes one: a name (1 to 64 of `a-z`, `0-9`, `-` and
+`_`), a kind from those the principal may edit, and a body, with Validate,
+Preview and Create. The write carries the request, so whether this person may
+make this template is the core's decision. A name another template has is
+refused, whether or not this person may see that one.
 Nothing denies: a module can add a grant (the pages of one classification, for
 its people), once `gdefweb_server_set_host()` has given the server the process's
 module host, and cannot take one away. The rules are in defiant-core's

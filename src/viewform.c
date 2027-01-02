@@ -49,6 +49,8 @@ static const char kTwice[] = "the form holds a field twice";
 struct Column {
   char * path;
   char * label;
+  char * value_template; /* a file view's; none is the value as it is */
+  int each;              /* the template runs for each item of a list */
 };
 
 /* One parameter of a named filter, bound to an argument or a constant. */
@@ -181,6 +183,7 @@ static char * copy(struct ViewForm * f, const char * s, size_t n) {
 static void col_clear(struct ViewForm * f, struct Column * c) {
   drop(f, c->path);
   drop(f, c->label);
+  drop(f, c->value_template);
   memset(c, 0, sizeof *c);
 }
 
@@ -333,6 +336,8 @@ int gdefweb_viewform_from_def(struct ViewForm * f, const GDEFCORE_ViewDef * def)
     struct Column * c = &f->col[f->count[G_COL]++];
     failed |= take(f, &c->path, in->path, in->path_len, 1);
     failed |= take(f, &c->label, in->label, in->label_len, 1);
+    failed |= take(f, &c->value_template, in->value_template, in->value_template_len, 1);
+    c->each = in->value_each != 0;
   }
   for (i = 0; i < def->list_count && i < GDEFCORE_VIEWDEF_MAX_LISTS; i++) {
     const GDEFCORE_ViewDef_List * in = &def->lists[i];
@@ -399,8 +404,16 @@ int gdefweb_viewform_from_def(struct ViewForm * f, const GDEFCORE_ViewDef * def)
   return failed ? -1 : 0;
 }
 
+/* Set by a test: no definition the core stores makes a form unfit, and what a
+ * page does with one must still be seen to work. */
+static int report_unfit;
+
+void gdefweb_viewform_test_unfit(int on) {
+  report_unfit = on;
+}
+
 int gdefweb_viewform_unfit(const struct ViewForm * f) {
-  return f->unfit;
+  return f->unfit || report_unfit;
 }
 
 /* ---- from a posted body ----------------------------------------------------- */
@@ -483,6 +496,7 @@ struct Slot {
 /* The checkboxes and sources of a body, until the rows they belong to are
  * known to be there. */
 struct Seen {
+  int each[GDEFCORE_VIEWDEF_MAX_FIELDS];
   int optional[GDEFCORE_VIEWDEF_MAX_FILTERS];
   int list_optional[GDEFCORE_VIEWDEF_MAX_LISTS];
   int list_desc[GDEFCORE_VIEWDEF_MAX_LISTS][GDEFCORE_VIEWDEF_MAX_SORT_KEYS];
@@ -635,6 +649,11 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
       slot->text = &f->col[i].path;
     } else if (strcmp(p, "label") == 0) {
       slot->text = &f->col[i].label;
+    } else if (strcmp(p, "template") == 0) {
+      slot->text = &f->col[i].value_template;
+    } else if (strcmp(p, "each") == 0) {
+      checked(slot, &seen->each[i]);
+      return NULL;
     }
   } else if (g == G_LIST) {
     return place_list(f, i, p, seen, slot);
@@ -780,10 +799,14 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
   size_t k;
   if (g == G_COL) {
     const struct Column * c = &f->col[i];
-    if (c->path == NULL && c->label == NULL) {
+    /* A box ticked is a setting as a typed text is: its row is kept. */
+    if (c->each) {
+      return ROW_FILLED;
+    }
+    if (c->path == NULL && c->label == NULL && c->value_template == NULL) {
       return ROW_ABSENT;
     }
-    return empty(c->path) && empty(c->label) ? ROW_BLANK : ROW_FILLED;
+    return empty(c->path) && empty(c->label) && empty(c->value_template) ? ROW_BLANK : ROW_FILLED;
   }
   if (g == G_LIST) {
     const struct List * l = &f->list[i];
@@ -1146,6 +1169,9 @@ int gdefweb_viewform_from_body(struct ViewForm * f, const char * body, size_t bo
     f->arg[i].source = seen.sources[i] > 0 ? seen.sources[i] : 0;
   }
   f->unchecked = seen.unchecked > 0;
+  for (i = 0; i < GDEFCORE_VIEWDEF_MAX_FIELDS; i++) {
+    f->col[i].each = seen.each[i] > 0;
+  }
   /* Set before the rows are closed up, so that each box goes with its row. */
   for (i = 0; i < GDEFCORE_VIEWDEF_MAX_RULES; i++) {
     f->rule[i].unchecked = seen.rule_unchecked[i] > 0;
@@ -1212,6 +1238,8 @@ const GDEFCORE_ViewDef * gdefweb_viewform_def(struct ViewForm * f) {
     out->size = sizeof *out;
     member(&out->path, &out->path_len, f->col[i].path);
     member(&out->label, &out->label_len, f->col[i].label);
+    member(&out->value_template, &out->value_template_len, f->col[i].value_template);
+    out->value_each = f->col[i].each;
   }
   def->fields = f->fields;
   def->field_count = f->count[G_COL];
@@ -1434,7 +1462,16 @@ static int draw_columns(struct Page * page, const struct ViewForm * f) {
       return -1;
     }
     snprintf(key, sizeof key, "col%zu_label", i);
-    if (input(page, "Heading", key, f->col[i].label, 0) != 0 ||
+    if (input(page, "Heading", key, f->col[i].label, 0) != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "col%zu_template", i);
+    if (offering(page, "Value template (CSV and JSON)", key, f->col[i].value_template,
+            "view-value-templates") != 0) {
+      return -1;
+    }
+    snprintf(key, sizeof key, "col%zu_each", i);
+    if (checkbox(page, key, f->col[i].each, "For each item of a list") != 0 ||
         row_buttons(page, f, G_COL, i, f->count[G_COL]) != 0 || page_str(page, "</p>") != 0) {
       return -1;
     }

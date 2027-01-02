@@ -55,6 +55,7 @@ enum Set {
   S_FILTER,  /* a named filter */
   S_TYPE,    /* a base type */
   S_TEMPLATE,
+  S_VALUE, /* a value template */
   /* Only said beside the form. */
   S_THROUGH, /* paths through one reference */
   S_REVERSE, /* paths through a reverse step */
@@ -784,7 +785,8 @@ static void gather_type_names(struct Help * h) {
   }
 }
 
-/* The published templates a view can be drawn with. */
+/* The published templates a view can be drawn with, and those a column's value
+ * can be written with. */
 static void gather_templates(struct Help * h) {
   char ** ids = NULL;
   size_t count = 0;
@@ -796,20 +798,24 @@ static void gather_templates(struct Help * h) {
     char ** texts = NULL;
     size_t * lens = NULL;
     size_t n = 0;
-    int result_kind = 0;
+    enum Set set = S_COUNT;
     if (gdefcore_entity_values(h->catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i], strlen(ids[i]),
             "en", 2, "kind", 4, &texts, &lens, &n) != GDEFCORE_OK) {
       continue;
     }
-    result_kind = n > 0 && lens[0] == 15 && memcmp(texts[0], "core.viewresult", 15) == 0;
+    if (n > 0 && lens[0] == 15 && memcmp(texts[0], "core.viewresult", 15) == 0) {
+      set = S_TEMPLATE;
+    } else if (n > 0 && lens[0] == 14 && memcmp(texts[0], "core.viewvalue", 14) == 0) {
+      set = S_VALUE;
+    }
     gdefcore_values_free(h->catalog, texts, lens, n);
-    if (!result_kind ||
+    if (set == S_COUNT ||
         gdefcore_entity_values(h->catalog, NULL, GDEFCORE_VIEW_PUBLISHED, ids[i], strlen(ids[i]),
             "en", 2, "name", 4, &texts, &lens, &n) != GDEFCORE_OK) {
       continue;
     }
     if (n > 0) {
-      put(h, &h->sets[S_TEMPLATE], texts[0], lens[0], "");
+      put(h, &h->sets[set], texts[0], lens[0], "");
     }
     gdefcore_values_free(h->catalog, texts, lens, n);
   }
@@ -901,7 +907,7 @@ static int draw(struct Help * h, struct Page * page, int known) {
     enum Set set;
   } kLists[] = {{"view-paths", S_PATH}, {"view-sorts", S_SORT}, {"view-lists", S_LIST},
       {"view-records", S_RECORD}, {"view-filters", S_FILTER}, {"view-types", S_TYPE},
-      {"view-templates", S_TEMPLATE}};
+      {"view-templates", S_TEMPLATE}, {"view-value-templates", S_VALUE}};
   size_t i;
   for (i = 0; i < sizeof kLists / sizeof kLists[0]; i++) {
     if (datalist(page, kLists[i].id, &h->sets[kLists[i].set]) != 0) {

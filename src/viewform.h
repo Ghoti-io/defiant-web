@@ -60,6 +60,9 @@ int gdefweb_viewform_from_def(struct ViewForm * form, const GDEFCORE_ViewDef * d
 /** Whether the form holds a text that a browser would not send back as it is. */
 int gdefweb_viewform_unfit(const struct ViewForm * form);
 
+/** A seam for tests alone: while @p on, every form reports itself unfit. */
+void gdefweb_viewform_test_unfit(int on);
+
 /** Whether @p action is a row button: `add-<group>`, `remove-<group>-<i>` or
  * `up-<group>-<i>`, or `show-paths`, which changes no row. */
 int gdefweb_viewform_row_action(const char * action);

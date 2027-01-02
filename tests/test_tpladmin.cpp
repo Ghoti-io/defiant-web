@@ -384,6 +384,82 @@ class TplAdmin : public Edge {
   std::string Fresh(const char * name) { return EditPage(name).body; }
 };
 
+/* -------------------------------------------------------------------- */
+/* A new template                                                         */
+/* -------------------------------------------------------------------- */
+
+TEST_F(TplAdmin, ANewTemplateIsMadeByWhoMayEditItsKindAndUnderAFreeName) {
+  Open({});
+  const char * path = "/admin/templates/+new";
+  /* Granted no kind, there is no form. */
+  EXPECT_EQ(EditPage("no-such-template").body, Get(path, cookie_).body);
+  {
+    GDEFCORE_Catalog * catalog = Catalog();
+    const std::string condition =
+        "(and (= field.kind \"core.viewvalue\") (!= field.name \"forbidden\"))";
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_access_grant_when(catalog, "admin", 5, GDEFCORE_TEMPLATE_EDIT_LABEL,
+            strlen(GDEFCORE_TEMPLATE_EDIT_LABEL), condition.data(), condition.size(),
+            "core.role", 9));
+    gdefcore_catalog_destroy(catalog);
+  }
+  EXPECT_TRUE(Has(Get("/admin/templates", cookie_).body, "href=\"/admin/templates/+new\""));
+  const Reply form = Get(path, cookie_);
+  ASSERT_EQ(200, form.status) << form.raw;
+  EXPECT_TRUE(Has(form.body, "<option value=\"core.viewvalue\" selected>")) << form.body;
+  EXPECT_FALSE(Has(form.body, "core.page"));
+  EXPECT_FALSE(Has(form.body, "/history")) << "a template not yet made has no tabs";
+  EXPECT_TRUE(ScansClean(form.body));
+  const std::string good = "<% use cell; print(cell.value); %>";
+  /* Post the form and follow the redirect; @p with is 1 for the create token. */
+  auto post = [&](const std::string & action, const std::string & name, const std::string & body,
+                  const std::string & kind, int with = 1) {
+    const std::string page = Get(path, cookie_).body;
+    const std::string check = InputValue(page, "token", 0);
+    const std::string create = InputValue(page, "token", with);
+    Reply sent = PostRaw(path, cookie_,
+        "token=" + check + "&token=" + create + "&name=" + Enc(name) + "&kind=" + Enc(kind) +
+            "&body=" + Enc(body) + "&do=" + action);
+    EXPECT_EQ(303, sent.status) << sent.raw;
+    return Get(HeaderValue(sent, "Location").c_str(), cookie_).body;
+  };
+  auto refused = [&](const std::string & page, const char * why, const char * name) {
+    EXPECT_TRUE(Has(page, why)) << name << ": " << page;
+    EXPECT_FALSE(Has(page, "Saved.</p>")) << name;
+  };
+  /* The core's decision about the template as it would be made. */
+  refused(post("create", "forbidden", good, "core.viewvalue"), "That edit was refused",
+      "forbidden");
+  EXPECT_EQ("!", Stored("forbidden", "body"));
+  refused(post("create", "other", good, "core.page"), "choose one of the kinds listed", "other");
+  EXPECT_EQ("!", Stored("other", "body"));
+  /* A name in use, by a template that is served and by one that is not, which
+   * only this page's own check knows of. */
+  const std::string upper = Stored("value-upper", "body");
+  refused(post("create", "value-upper", good, "core.viewvalue"), "exists already", "value-upper");
+  EXPECT_EQ(upper, Stored("value-upper", "body"));
+  Unpublish("value-lower");
+  refused(post("create", "value-lower", good, "core.viewvalue"), "exists already", "value-lower");
+  EXPECT_EQ("!", Stored("value-lower", "body")) << "none served under the name";
+  refused(post("create", "a b", good, "core.viewvalue"), "a name is 1 to 64", "a b");
+  const std::string broken = post("create", "mine", "<% use nope; %>", "core.viewvalue");
+  refused(broken, "the template does not validate", "mine");
+  EXPECT_TRUE(Has(broken, "value=\"mine\"")) << "what was typed is given back";
+  EXPECT_TRUE(Has(broken, "use nope;"));
+  /* The check token is not the create token. */
+  refused(post("create", "mine", good, "core.viewvalue", 0), "form is out of date", "mine");
+  /* Validate and preview write nothing. */
+  EXPECT_TRUE(Has(post("validate", "mine", good, "core.viewvalue"), "No problems found."));
+  EXPECT_TRUE(Has(post("preview", "mine", good, "core.viewvalue"), "<pre class=\"preview\">"));
+  EXPECT_EQ("!", Stored("mine", "body"));
+  /* Control: the same post that was refused above, of a name that is free. */
+  const std::string made = post("create", "mine", good, "core.viewvalue");
+  EXPECT_TRUE(Has(made, "Saved.")) << made;
+  EXPECT_TRUE(Has(made, "<h1>Template mine</h1>")) << made;
+  EXPECT_EQ(good, Stored("mine", "body"));
+  EXPECT_EQ("core.viewvalue", Stored("mine", "kind"));
+  EXPECT_NE("", LatestActor("mine")) << "written as the person who asked";
+}
 }  // namespace
 
 /* -------------------------------------------------------------------- */

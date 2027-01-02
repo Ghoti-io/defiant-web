@@ -78,6 +78,8 @@
 #define VIEWS_NAME_MAX 64
 /* A value of a query, and of an argument: the most a visitor may send. */
 #define VIEWS_VALUE_MAX 256
+/* The most of a file a preview shows. */
+#define VIEWS_FILE_SHOWN (64u * 1024u)
 /* The most values one run is given (viewrun.h). */
 #define VIEWS_QUERY_MAX (GDEFCORE_VIEWDEF_MAX_ARGS * 4)
 
@@ -364,6 +366,49 @@ static int preview_frame(struct Page * page, const GDEFCORE_ViewRun_Result * run
              : 0;
 }
 
+/* The start of the file a CSV or JSON view writes for the editor, as text: what
+ * its value templates print and why one fails are seen before the view is
+ * published. @p options are the page preview's. */
+static int preview_file(struct Ctx * c, struct Page * page, const GDEFCORE_ViewDef * def,
+    GDEFCORE_ViewRun_Options * options) {
+  GDEFCORE_ViewRun_Result file;
+  GDEFCORE_Result rc;
+  int failed;
+  options->as_page = 0;
+  memset(&file, 0, sizeof file);
+  file.size = sizeof file;
+  rc = gdefcore_viewrun_def(c->catalog, c->request, def, options, &file);
+  if (page_str(page, "<h3>The file</h3>") != 0) {
+    failed = 1;
+  } else if (rc == GDEFCORE_OK) {
+    size_t n = file.body_len;
+    if (n > VIEWS_FILE_SHOWN) {
+      /* Cut before a character, not within one. */
+      n = VIEWS_FILE_SHOWN;
+      while (n > 0 && ((unsigned char)file.body[n] & 0xC0) == 0x80) {
+        n--;
+      }
+    }
+    failed = (n < file.body_len &&
+                 page_str(page, "<p>The file is longer than is shown here: it is cut for "
+                                "display.</p>") != 0) ||
+             page_str(page, "<pre class=\"file\">") != 0 ||
+             page_esc(page, file.body, n) != 0 || page_str(page, "</pre>") != 0;
+  } else if (file.refusal == GDEFCORE_VIEWRUN_NOT_FOUND) {
+    failed = page_str(page, "<p>No file is written for you: either you may not export these "
+                            "records, or a value template the view names is gone or of "
+                            "another kind.</p>") != 0;
+  } else if (file.refusal_text[0] != '\0') {
+    failed = page_str(page, "<p>") != 0 ||
+             page_esc(page, file.refusal_text, strlen(file.refusal_text)) != 0 ||
+             page_str(page, "</p>") != 0;
+  } else {
+    failed = rc == GDEFCORE_ERR_OOM || page_str(page, "<p>The file is not written.</p>") != 0;
+  }
+  result_free(c->catalog, &file);
+  return failed ? -1 : 0;
+}
+
 static int preview_section(struct Ctx * c, struct Page * page, const char * entity,
     const GDEFCORE_ViewDef * def, const char * body, size_t body_len) {
   GDEFCORE_ViewRun_Value values[GDEFCORE_VIEWDEF_MAX_ARGS];
@@ -374,6 +419,7 @@ static int preview_section(struct Ctx * c, struct Page * page, const char * enti
   size_t n = 0;
   int unfit = 0;
   int failed;
+  int with_file;
   GDEFCORE_Result rc;
   if (page_str(page, "<h2>Preview</h2>") != 0) {
     return -1;
@@ -451,7 +497,12 @@ static int preview_section(struct Ctx * c, struct Page * page, const char * enti
     failed = rc == GDEFCORE_ERR_OOM ||
              page_str(page, "<p>The saved view does not run.</p>") != 0;
   }
+  with_file = def->format != GDEFCORE_VIEWDEF_PAGE &&
+              (rc == GDEFCORE_OK || run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE);
   result_free(c->catalog, &run);
+  if (!failed && with_file) {
+    failed = preview_file(c, page, def, &options) != 0;
+  }
   return failed ? -1 : 0;
 }
 
@@ -1332,6 +1383,7 @@ int gdefweb_views_public(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
       }
     } else if (run.refusal == GDEFCORE_VIEWRUN_OVER_BUDGET ||
                run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE ||
+               run.refusal == GDEFCORE_VIEWRUN_TEMPLATE_FAILED ||
                run.refusal == GDEFCORE_VIEWRUN_BAD_ARGUMENT) {
       out->status = 422;
       out->reason = "Unprocessable Content";

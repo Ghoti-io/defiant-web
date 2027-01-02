@@ -604,4 +604,59 @@ plant help-offers-a-path-over-the-cap $H testViews \
   '  char * id = strlen(step) + sizeof ".@id" - 1 <= GDEFCORE_VIEWDEF_MAX_PATH' \
   '  char * id = strlen(step) <= GDEFCORE_VIEWDEF_MAX_PATH'
 
+# ---- value templates of a file view's columns ------------------------------
+
+T_BUILT='ViewsAdmin.ATemplatedColumnIsBuiltInTheEditorAndExported'
+T_NEW='TplAdmin.ANewTemplateIsMadeByWhoMayEditItsKindAndUnderAFreeName'
+plant_control 'testTpladmin' '*'
+
+PLANT_NEED_TEXT='is read-only'
+plant value-template-dropped $F testViews "$T_ROUND" \
+  '    member(&out->value_template, &out->value_template_len, f->col[i].value_template);' \
+  '    member(&out->value_template, &out->value_template_len, NULL);'
+PLANT_NEED_TEXT='is read-only'
+plant value-each-dropped $F testViews "$T_ROUND" \
+  '    out->value_each = f->col[i].each;' \
+  '    out->value_each = 0;'
+PLANT_NEED_TEXT='Not saved'
+plant ticked-each-row-dropped $F testViews \
+  'ViewsAdmin.ATickedColumnRowWithNoPathIsNotDropped' \
+  '    if (c->each) {
+      return ROW_FILLED;
+    }' \
+  ''
+PLANT_NEED_TEXT='failed.status'
+plant template-failure-not-422 $V testViews "$T_BUILT" \
+  '               run.refusal == GDEFCORE_VIEWRUN_TEMPLATE_FAILED ||
+' \
+  ''
+PLANT_NEED_TEXT='why.body'
+plant file-preview-shows-nothing-of-a-failure $V testViews "$T_BUILT" \
+  '             page_esc(page, file.refusal_text, strlen(file.refusal_text)) != 0 ||' \
+  '             page_esc(page, file.refusal_text, 0) != 0 ||'
+PLANT_NEED_TEXT='escaped in the file preview'
+plant file-preview-not-escaped $V testViews "$T_BUILT" \
+  '             page_esc(page, file.body, n) != 0' \
+  '             page_add(page, file.body, n) != 0'
+PLANT_NEED_TEXT='read-only here'
+plant read-only-save-not-refused $V testViews \
+  'ViewsAdmin.AViewTheFormCannotHoldIsReadOnlyAndNotSaved' \
+  '  } else if (!editable) {' \
+  '  } else if (0) {'
+PLANT_NEED_TEXT='forbidden'
+plantm new-template-saved-without-the-request testTpladmin "$T_NEW" \
+  src/admin.c '  gdefcore_changeset_set_request(cs, request);
+  rc = gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, values, 3);' \
+  '  rc = gdefcore_entity_save(cs, id, GDEFCORE_PUBLIC_ID_LEN, "en", 2, values, 3);' \
+  src/admin.c '  rc = gdefcore_template_authorize(cs, request);
+  if (rc != GDEFCORE_OK) {' \
+  '  rc = GDEFCORE_OK;
+  if (rc != GDEFCORE_OK) {'
+PLANT_NEED_TEXT='value-lower'
+plant new-template-over-a-name-in-use src/admin.c testTpladmin "$T_NEW" \
+  '  if (found == 0) {
+    notice = N_NAME_TAKEN;' \
+  '  if (0) {
+    notice = N_NAME_TAKEN;'
+
 plant_finish

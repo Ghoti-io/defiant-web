@@ -2962,8 +2962,13 @@ enum {
   N_NOT_REVERTED,
   N_BAD_FORM,
   N_TOO_LARGE,
-  N_BAD_TEXT
+  N_BAD_TEXT,
+  N_NAME_TAKEN,
+  N_BAD_NAME
 };
+
+/* The address of the form of a new template. The form makes no name with a `+`. */
+#define TPL_NEW "+new"
 
 struct Flash {
   int used;
@@ -2974,6 +2979,8 @@ struct Flash {
   time_t at;
   int notice;
   char kind[TPL_KIND_MAX];
+  /* What was typed for a new template's name. */
+  char name[TPL_NAME_MAX];
   char * body;
   size_t body_len;
   char * issues;
@@ -3621,7 +3628,9 @@ static int tpl_list_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
           sizeof GDEFCORE_TEMPLATE_TYPE - 1, &ids, &count) != GDEFCORE_OK) {
     return -1;
   }
-  if (page_begin(&page, "Templates") != 0 || page_str(&page, "<h1>Templates</h1>") != 0) {
+  if (page_begin(&page, "Templates") != 0 || page_str(&page, "<h1>Templates</h1>") != 0 ||
+      (nkinds > 0 && page_str(&page, "<p><a href=\"/admin/templates/" TPL_NEW
+                                     "\">New template</a></p>") != 0)) {
     goto fail;
   }
   for (k = 0; k < nkinds; k++) {
@@ -3729,6 +3738,12 @@ static int page_notice(struct Page * page, int notice) {
     case N_BAD_TEXT:
       text = "Not saved: the text holds a character that cannot be saved.";
       break;
+    case N_NAME_TAKEN:
+      text = "Not saved: a template of that name exists already.";
+      break;
+    case N_BAD_NAME:
+      text = "Not saved: a name is 1 to 64 of a-z, 0-9, '-' and '_'.";
+      break;
     default:
       return 0;
   }
@@ -3761,6 +3776,46 @@ int page_token(struct Page * page, const char * token) {
          page_esc(page, token, strlen(token)) != 0 || page_str(page, "\">");
 }
 
+/* What a redirect brought back: its notice, the problems and a preview. */
+static int page_flash(struct Page * page, const struct Flash * flash) {
+  if (flash == NULL) {
+    return 0;
+  }
+  if (page_notice(page, flash->notice) != 0) {
+    return -1;
+  }
+  if ((flash->notice == N_CHECKED || flash->notice == N_PREVIEWED) && flash->issues_len == 0 &&
+      page_str(page, "<p class=\"notice\">No problems found.</p>") != 0) {
+    return -1;
+  }
+  if (flash->issues != NULL && page_add(page, flash->issues, flash->issues_len) != 0) {
+    return -1;
+  }
+  if (flash->has_output &&
+      (page_str(page, "<h2>Preview</h2><p>This template rendered against sample data. "
+                      "What it printed:</p><pre class=\"preview\">") != 0 ||
+          page_esc(page, flash->output, flash->output_len) != 0 ||
+          page_str(page, "</pre>") != 0)) {
+    return -1;
+  }
+  return 0;
+}
+
+static int page_kind_options(struct Page * page, const struct KindRow * kinds, size_t nkinds,
+    const char * chosen) {
+  size_t k;
+  for (k = 0; k < nkinds; k++) {
+    if (page_str(page, "<option value=\"") != 0 ||
+        page_esc(page, kinds[k].name, strlen(kinds[k].name)) != 0 ||
+        page_str(page, strcmp(kinds[k].name, chosen) == 0 ? "\" selected>" : "\">") != 0 ||
+        page_esc(page, kinds[k].label, strlen(kinds[k].label)) != 0 ||
+        page_str(page, "</option>") != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
 /*
  * The edit page. @p body and @p kind are what the textarea and the select
  * show; they are the stored ones unless a redirect brought the editor's own.
@@ -3773,7 +3828,6 @@ static int tpl_edit_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
   struct Page page;
   struct KindRow kinds[TPL_KINDS_MAX];
   size_t nkinds = 0;
-  size_t k;
   char * check = NULL;
   char * save = NULL;
   char * stored_body = NULL;
@@ -3792,25 +3846,8 @@ static int tpl_edit_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
       page_esc(&page, name, strlen(name)) != 0 || page_str(&page, "</h1>") != 0) {
     goto fail;
   }
-  if (flash != NULL) {
-    if (page_notice(&page, flash->notice) != 0) {
-      goto fail;
-    }
-    if (flash->notice == N_CHECKED || flash->notice == N_PREVIEWED) {
-      if (flash->issues_len == 0 && page_str(&page, "<p class=\"notice\">No problems found.</p>") != 0) {
-        goto fail;
-      }
-    }
-    if (flash->issues != NULL && page_add(&page, flash->issues, flash->issues_len) != 0) {
-      goto fail;
-    }
-    if (flash->has_output &&
-        (page_str(&page, "<h2>Preview</h2><p>This template rendered against sample data. "
-                         "What it printed:</p><pre class=\"preview\">") != 0 ||
-            page_esc(&page, flash->output, flash->output_len) != 0 ||
-            page_str(&page, "</pre>") != 0)) {
-      goto fail;
-    }
+  if (page_flash(&page, flash) != 0) {
+    goto fail;
   }
   if (page_str(&page, "<form method=\"post\" action=\"/admin/templates/") != 0 ||
       page_seg(&page, name, strlen(name)) != 0 || page_str(&page, "\">") != 0 ||
@@ -3818,14 +3855,8 @@ static int tpl_edit_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
       page_str(&page, "<p><label>Kind <select name=\"kind\">") != 0) {
     goto fail;
   }
-  for (k = 0; k < nkinds; k++) {
-    if (page_str(&page, "<option value=\"") != 0 ||
-        page_esc(&page, kinds[k].name, strlen(kinds[k].name)) != 0 ||
-        page_str(&page, strcmp(kinds[k].name, kind) == 0 ? "\" selected>" : "\">") != 0 ||
-        page_esc(&page, kinds[k].label, strlen(kinds[k].label)) != 0 ||
-        page_str(&page, "</option>") != 0) {
-      goto fail;
-    }
+  if (page_kind_options(&page, kinds, nkinds, kind) != 0) {
+    goto fail;
   }
   /* A leading line break in a textarea is dropped by the parser: keep one. */
   if (page_str(&page, "</select></label></p><p><label>Body<br><textarea name=\"body\" "
@@ -4176,6 +4207,321 @@ static int tpl_save(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
   return 0;
 }
 
+/* Validate, or preview, @p body as a template of @p kind. Nothing is written.
+ * @p issues and @p output are the caller's to free. 0, or -1. */
+static int tpl_try(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, int preview, const char * kind, const char * body,
+    size_t body_n, char ** issues, size_t * issues_n, char ** output, size_t * output_n,
+    int * has_output) {
+  GDEFCORE_Template_Report * report = NULL;
+  int failed;
+  if (gdefcore_template_validate(catalog, NULL, kind, strlen(kind), body, body_n, &report) !=
+      GDEFCORE_OK) {
+    return -1;
+  }
+  failed = issues_html(alloc, report, issues, issues_n);
+  gdefcore_template_report_free(report);
+  if (failed != 0) {
+    return -1;
+  }
+  if (preview) {
+    /*
+     * Rendered under an overlay of its own. A fragment under any overlay but
+     * `live` is not offered to a shared cache (gdefcore_access_shared_cache()),
+     * so what an editor is trying out is never served to anyone else.
+     */
+    static const char kOverlay[] = "preview";
+    int shareable = 0;
+    char * bytes = NULL;
+    size_t bytes_n = 0;
+    GDEFCORE_Result r = gdefcore_render_sample(catalog, request, kind, strlen(kind), body, body_n,
+        kOverlay, sizeof kOverlay - 1, GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n, &shareable);
+    if (r == GDEFCORE_OK) {
+      *output = dup_bytes(bytes, bytes_n);
+      *output_n = bytes_n;
+      *has_output = 1;
+      gdefcore_text_free(catalog, bytes);
+      if (*output == NULL) {
+        return -1;
+      }
+    } else if (r == GDEFCORE_ERR_OOM) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* A new template -------------------------------------------------------- */
+
+/* Which of the new form's buttons was pressed is A_VALIDATE, A_PREVIEW or
+ * A_SAVE, the last being Create. */
+
+static int tpl_new_page(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
+    size_t root_len, const char * session, size_t session_len, const char * self,
+    const struct KindRow * kinds, size_t nkinds, const struct Flash * flash,
+    struct GDEFWEB_Admin_Reply * out) {
+  struct Page page;
+  const char * name = flash != NULL ? flash->name : "";
+  const char * body = flash != NULL && flash->body != NULL ? flash->body : "";
+  const size_t body_len = flash != NULL && flash->body != NULL ? flash->body_len : 0;
+  const char * kind = kinds[0].name;
+  char * check = NULL;
+  char * create = NULL;
+  size_t k;
+  memset(&page, 0, sizeof page);
+  page.alloc = alloc;
+  for (k = 0; flash != NULL && k < nkinds; k++) {
+    if (strcmp(kinds[k].name, flash->kind) == 0) {
+      kind = kinds[k].name;
+    }
+  }
+  if (sign_b64(alloc, catalog, request, keyring, root, root_len, session, session_len,
+          "tpl-new-check", self, NULL, 0, &check) != 0 ||
+      sign_b64(alloc, catalog, request, keyring, root, root_len, session, session_len,
+          "tpl-create", self, NULL, 0, &create) != 0) {
+    goto fail;
+  }
+  if (page_begin(&page, "New template") != 0 ||
+      page_str(&page, "<h1>New template</h1>") != 0 || page_flash(&page, flash) != 0 ||
+      page_str(&page, "<form method=\"post\" action=\"/admin/templates/" TPL_NEW "\">") != 0 ||
+      page_token(&page, check) != 0 || page_token(&page, create) != 0 ||
+      page_str(&page, "<p><label>Name <input name=\"name\" autocomplete=\"off\" value=\"") != 0 ||
+      page_esc(&page, name, strlen(name)) != 0 ||
+      page_str(&page, "\"></label></p><p><label>Kind <select name=\"kind\">") != 0 ||
+      page_kind_options(&page, kinds, nkinds, kind) != 0 ||
+      page_str(&page, "</select></label></p><p><label>Body<br><textarea name=\"body\" "
+                      "spellcheck=\"false\">\n") != 0 ||
+      page_esc(&page, body, body_len) != 0 ||
+      page_str(&page, "</textarea></label></p><p><button type=\"submit\" name=\"do\" "
+                      "value=\"validate\">Validate</button> <button type=\"submit\" name=\"do\" "
+                      "value=\"preview\">Preview</button> <button type=\"submit\" name=\"do\" "
+                      "value=\"create\">Create</button></p></form>") != 0 ||
+      page_contract(&page, catalog, kind) != 0 ||
+      page_str(&page, "<p>The rules for a kind's contract are in the <a href=\"") != 0 ||
+      page_esc(&page, kDocsUrl, strlen(kDocsUrl)) != 0 ||
+      page_str(&page, "\" rel=\"noopener noreferrer\">template documentation</a>.</p>") != 0) {
+    goto fail;
+  }
+  gcu_allocator_free(alloc, check);
+  gcu_allocator_free(alloc, create);
+  return take_page(&page, out);
+fail:
+  gcu_allocator_free(alloc, check);
+  gcu_allocator_free(alloc, create);
+  page_free(&page);
+  return -1;
+}
+
+/* Keep what was typed in the new form, and where the answer is, for the
+ * redirect. */
+static int tpl_new_redirect(GDEFCORE_Catalog * catalog, const char * session,
+    size_t session_len, const char * self, int notice, const char * kind, const char * name,
+    const char * body, size_t body_n, const char * issues, size_t issues_n,
+    const char * output, size_t output_n, int has_output, struct GDEFWEB_Admin_Reply * out) {
+  char nonce[32];
+  size_t i;
+  if (flash_put(catalog, (const unsigned char *)session, session_len, self, notice, kind, body,
+          body_n, issues, issues_n, output, output_n, has_output, nonce, sizeof nonce) != 0) {
+    return redirect(out, "/admin/templates/" TPL_NEW);
+  }
+  for (i = 0; i < FLASH_N; i++) {
+    if (kFlash[i].used && strcmp(kFlash[i].nonce, nonce) == 0) {
+      snprintf(kFlash[i].name, sizeof kFlash[i].name, "%s", name);
+    }
+  }
+  snprintf(out->location_buf, sizeof out->location_buf, "/admin/templates/" TPL_NEW "/r/%s", nonce);
+  return redirect(out, out->location_buf);
+}
+
+static int tpl_new_name_ok(const char * s, size_t n) {
+  size_t i;
+  if (n == 0 || n > 64) {
+    return 0;
+  }
+  for (i = 0; i < n; i++) {
+    const char c = s[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* /admin/templates/+new: the form, and its three buttons. It is there for who
+ * may edit a template of some kind, and offers those kinds. Who may make this
+ * one is the core's decision about the template as the write leaves it. */
+static int tpl_new(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
+    GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
+    size_t root_len, const char * session, size_t session_len, const char * method,
+    const char * nonce, const char * post, size_t post_n, struct GDEFWEB_Admin_Reply * out) {
+  struct KindRow kinds[TPL_KINDS_MAX];
+  size_t nkinds = 0;
+  size_t k;
+  char self[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char kind[TPL_KIND_MAX] = "";
+  char target[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char form_id[32];
+  size_t form_len = 0;
+  uint64_t base = 0;
+  unsigned char raw[3072];
+  size_t raw_n = 0;
+  char * action = NULL;
+  size_t action_n = 0;
+  char * posted = NULL;
+  size_t posted_n = 0;
+  char * token = NULL;
+  size_t token_n = 0;
+  char * name = NULL;
+  size_t name_n = 0;
+  char * body = NULL;
+  size_t body_n = 0;
+  char * issues = NULL;
+  size_t issues_n = 0;
+  char * output = NULL;
+  size_t output_n = 0;
+  int has_output = 0;
+  int act = A_NONE;
+  int notice = N_REFUSED;
+  int known = 0;
+  int found;
+  int rc = -1;
+  size_t who_n = 0;
+  const char * who = gdefcore_request_principal(request, &who_n);
+  const int is_get = strcmp(method, "GET") == 0;
+  if (who == NULL || who_n != GDEFCORE_PUBLIC_ID_LEN) {
+    return -1;
+  }
+  memcpy(self, who, GDEFCORE_PUBLIC_ID_LEN);
+  self[GDEFCORE_PUBLIC_ID_LEN] = '\0';
+  if (editable_kinds(catalog, request, NULL, kinds, TPL_KINDS_MAX, &nkinds) != 0) {
+    return -1;
+  }
+  if (nkinds == 0 || (!is_get && (strcmp(method, "POST") != 0 || nonce != NULL))) {
+    return unknown_admin(method, out);
+  }
+  if (is_get) {
+    const struct Flash * flash = NULL;
+    if (nonce != NULL) {
+      flash = flash_get(catalog, (const unsigned char *)session, session_len, self, nonce);
+    }
+    return tpl_new_page(alloc, catalog, request, keyring, root, root_len, session, session_len,
+        self, kinds, nkinds, flash, out);
+  }
+  if (form_field_alloc(post, post_n, "do", 0, &action, &action_n) == 0) {
+    if (action_n == 8 && memcmp(action, "validate", 8) == 0) {
+      act = A_VALIDATE;
+    } else if (action_n == 7 && memcmp(action, "preview", 7) == 0) {
+      act = A_PREVIEW;
+    } else if (action_n == 6 && memcmp(action, "create", 6) == 0) {
+      act = A_SAVE;
+    }
+  }
+  free(action);
+  if (act == A_NONE) {
+    return redirect(out, "/admin/templates/" TPL_NEW);
+  }
+  if (form_field_alloc(post, post_n, "body", 0, &body, &body_n) != 0) {
+    body = dup_bytes("", 0);
+    body_n = 0;
+  }
+  if (form_field_alloc(post, post_n, "name", 0, &name, &name_n) != 0) {
+    name = dup_bytes("", 0);
+    name_n = 0;
+  }
+  if (body == NULL || name == NULL) {
+    goto done;
+  }
+  body_n = normalize_newlines(body, body_n);
+  if (form_field_alloc(post, post_n, "kind", 0, &posted, &posted_n) == 0 &&
+      posted_n < sizeof kind) {
+    memcpy(kind, posted, posted_n);
+    kind[posted_n] = '\0';
+  }
+  free(posted);
+  if (form_field_alloc(post, post_n, "token", act == A_SAVE ? 1 : 0, &token, &token_n) != 0 ||
+      b64_decode(token, raw, sizeof raw, &raw_n) != 0 ||
+      gdefcore_form_check(catalog, request, keyring, root, root_len, session, session_len,
+          (const char *)raw, raw_n, NULL) != GDEFCORE_OK ||
+      token_meta(raw, raw_n, form_id, sizeof form_id, &form_len, target, &base) != 0 ||
+      memcmp(target, self, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
+      strlen(act == A_SAVE ? "tpl-create" : "tpl-new-check") != form_len ||
+      memcmp(form_id, act == A_SAVE ? "tpl-create" : "tpl-new-check", form_len) != 0) {
+    notice = N_BAD_FORM;
+    goto back;
+  }
+  if (memchr(body, '\0', body_n) != NULL) {
+    notice = N_BAD_TEXT;
+    body_n = 0;
+    goto back;
+  }
+  if (body_n > TPL_BODY_MAX) {
+    notice = N_TOO_LARGE;
+    body_n = 0;
+    goto back;
+  }
+  for (k = 0; k < nkinds; k++) {
+    known |= strcmp(kinds[k].name, kind) == 0;
+  }
+  if (!known) {
+    notice = N_BAD_KIND;
+    goto back;
+  }
+  if (act != A_SAVE) {
+    if (tpl_try(alloc, catalog, request, act == A_PREVIEW, kind, body, body_n, &issues, &issues_n,
+            &output, &output_n, &has_output) != 0) {
+      goto done;
+    }
+    notice = act == A_PREVIEW ? N_PREVIEWED : N_CHECKED;
+    goto back;
+  }
+  if (!tpl_new_name_ok(name, name_n)) {
+    notice = N_BAD_NAME;
+    goto back;
+  }
+  /* Published or not, and whether or not this principal may see it. */
+  found = find_by_name(catalog, GDEFCORE_TEMPLATE_TYPE, name, name_n, id);
+  if (found < 0) {
+    goto done;
+  }
+  if (found == 0) {
+    notice = N_NAME_TAKEN;
+    goto back;
+  }
+  if (gdefcore_entity_create(catalog, GDEFCORE_TEMPLATE_TYPE, sizeof GDEFCORE_TEMPLATE_TYPE - 1,
+          id, NULL) != GDEFCORE_OK ||
+      tpl_save(alloc, catalog, request, id, name, kind, body, body_n, &notice, &issues,
+          &issues_n) != 0) {
+    goto done;
+  }
+  if (notice == N_SAVED) {
+    rc = tpl_flash_redirect(alloc, catalog, session, session_len, id, name, "", N_SAVED, kind,
+        NULL, 0, NULL, 0, NULL, 0, 0, out);
+    goto done;
+  }
+back:
+  rc = tpl_new_redirect(catalog, session, session_len, self, notice, kind, name, body, body_n,
+      issues, issues_n, output, output_n, has_output, out);
+done:
+  free(issues);
+  if (output != NULL) {
+    wipe(output, output_n);
+  }
+  free(output);
+  if (token != NULL) {
+    wipe(token, token_n);
+  }
+  free(token);
+  wipe(raw, sizeof raw);
+  if (body != NULL) {
+    wipe(body, body_n);
+  }
+  free(body);
+  free(name);
+  return rc;
+}
+
 static int tpl_edit_post(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,
     size_t root_len, const char * session, size_t session_len, const char * name,
@@ -4208,7 +4554,6 @@ static int tpl_edit_post(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
   char * output = NULL;
   size_t output_n = 0;
   int has_output = 0;
-  GDEFCORE_Template_Report * report = NULL;
   if (opened < 0) {
     return -1;
   }
@@ -4309,42 +4654,14 @@ static int tpl_edit_post(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cat
     goto done;
   }
   /* Validate and preview write nothing. */
-  if (gdefcore_template_validate(catalog, NULL, kind, strlen(kind), body, body_n, &report) !=
-      GDEFCORE_OK) {
+  if (tpl_try(alloc, catalog, request, act == A_PREVIEW, kind, body, body_n, &issues, &issues_n,
+          &output, &output_n, &has_output) != 0) {
     goto done;
-  }
-  if (issues_html(alloc, report, &issues, &issues_n) != 0) {
-    goto done;
-  }
-  if (act == A_PREVIEW) {
-    /*
-     * Rendered under an overlay of its own. A fragment under any overlay but
-     * `live` is not offered to a shared cache (gdefcore_access_shared_cache()),
-     * so what an editor is trying out is never served to anyone else.
-     */
-    static const char kOverlay[] = "preview";
-    int shareable = 0;
-    char * bytes = NULL;
-    size_t bytes_n = 0;
-    GDEFCORE_Result r = gdefcore_render_sample(catalog, request, kind, strlen(kind), body, body_n,
-        kOverlay, sizeof kOverlay - 1, GDEFCORE_RENDER_PAGE_FUEL, &bytes, &bytes_n, &shareable);
-    if (r == GDEFCORE_OK) {
-      output = dup_bytes(bytes, bytes_n);
-      output_n = bytes_n;
-      has_output = 1;
-      gdefcore_text_free(catalog, bytes);
-      if (output == NULL) {
-        goto done;
-      }
-    } else if (r == GDEFCORE_ERR_OOM) {
-      goto done;
-    }
   }
   rc = tpl_flash_redirect(alloc, catalog, session, session_len, id, name, "",
       act == A_PREVIEW ? N_PREVIEWED : N_CHECKED, kind, body, body_n, issues, issues_n, output,
       output_n, has_output, out);
 done:
-  gdefcore_template_report_free(report);
   free(issues);
   if (output != NULL) {
     wipe(output, output_n);
@@ -4534,6 +4851,7 @@ int starts_with(const char * s, const char * prefix) {
 
 /*
  * /admin/templates                       the list
+ * /admin/templates/+new[/r/<nonce>]      a new one (GET), act (POST)
  * /admin/templates/<name>                edit (GET), act (POST)
  * /admin/templates/<name>/r/<nonce>      edit, with what the redirect had to say
  * /admin/templates/<name>/history        history (GET), revert (POST)
@@ -4577,6 +4895,11 @@ static int tpl_route(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog
     nonce = tail + 11;
   } else {
     return unknown_admin(method, out);
+  }
+  if (strcmp(name, TPL_NEW) == 0) {
+    return history ? unknown_admin(method, out)
+                   : tpl_new(alloc, catalog, request, keyring, root, root_len, session,
+                         session_len, method, nonce, body, body_len, out);
   }
   if (history) {
     if (is_get) {
@@ -9600,7 +9923,8 @@ int gdefweb_admin_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
   }
   if (rc == 0 && routes != NULL) {
     rc = nav_splice(alloc, catalog, routes, request, keyring, root, root_len,
-        (const char *)raw, raw_n, path, out);
+        (const char *)raw, raw_n,
+        starts_with(path, "/admin/templates/" TPL_NEW) ? "/admin/templates" : path, out);
   } else if (rc == 0) {
     /* No table: the pages still have their one way home. */
     rc = nav_splice(alloc, catalog, NULL, request, keyring, root, root_len,

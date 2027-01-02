@@ -39,6 +39,9 @@
 #include <algorithm>
 #include <map>
 
+/* src/viewform.h, for the read-only page alone. */
+extern "C" void gdefweb_viewform_test_unfit(int on);
+
 namespace {
 
 std::string Enc(const std::string & in) {
@@ -1277,6 +1280,124 @@ std::string Sealed(GDEFCORE_Catalog * catalog, const std::string & id) {
   return out;
 }
 
+/* CAP-8 through the web alone: a value template is written, named by columns of
+ * a view built in the editor, and the file is what it prints. */
+TEST_F(ViewsAdmin, ATemplatedColumnIsBuiltInTheEditorAndExported) {
+  Open();
+  GrantTemplateKinds(id_, {"core.viewvalue"});
+  Recipe("Soup", "main", "one");
+  auto make = [&](const std::string & name, const std::string & body) {
+    const Reply list = Get("/admin/templates", ada_);
+    ASSERT_TRUE(Has(list.body, "href=\"/admin/templates/+new\"")) << list.body;
+    const Reply form = Get("/admin/templates/+new", ada_);
+    const Reply sent = Press(form.body, "create", ada_,
+        {{"name", name}, {"kind", "core.viewvalue"}, {"body", body}});
+    ASSERT_EQ(303, sent.status) << sent.raw;
+    const Reply shown = Get(HeaderValue(sent, "Location").c_str(), ada_);
+    ASSERT_TRUE(Has(shown.body, "Saved.")) << shown.body;
+  };
+  make("value-shout", "<% use cell; use upper; print(upper(cell.value)); %>");
+  make("value-boom", "<% use cell; x = 1 / 0; if (x) {} %>");
+  ASSERT_FALSE(HasFailure());
+  const Reply blank = Get("/admin/views/+new", ada_);
+  EXPECT_TRUE(Has(blank.body, "list=\"view-value-templates\""));
+  const size_t at = blank.body.find("<datalist id=\"view-value-templates\">");
+  ASSERT_NE(std::string::npos, at) << blank.body;
+  const std::string offered = blank.body.substr(at, blank.body.find("</datalist>", at) - at);
+  EXPECT_TRUE(Has(offered, "value-shout")) << offered;
+  EXPECT_TRUE(Has(offered, "value-upper")) << offered;
+  EXPECT_FALSE(Has(offered, "view-table")) << offered;
+
+  const Reply built = SaveNew(ada_,
+      Of("shout", {{"col0_field", "title"}, {"col0_template", "value-shout"}, {"col1_field", "notes"},
+                      {"col1_template", "value-shout"}, {"col1_each", "1"}, {"format", "csv"}}));
+  ASSERT_EQ(303, built.status) << built.body;
+  SavedUnchanged("shout");
+  /* The preview says why there is no file, and shows it once there is a grant. */
+  const Reply blind = Preview("shout", ada_);
+  EXPECT_TRUE(Has(blind.body, "either you may not export these records, or a value template"))
+      << blind.body;
+  EXPECT_FALSE(Has(blind.body, "SOUP"));
+  Permit("Export recipes", "export", NULL, {"admin"});
+  const Reply file = Get("/v/shout", ada_);
+  ASSERT_EQ(200, file.status) << file.raw;
+  EXPECT_EQ("title,notes\r\nSOUP,ONE\r\n", file.body);
+  const Reply seen = Preview("shout", ada_);
+  EXPECT_TRUE(Has(seen.body, "<pre class=\"file\">title,notes\r\nSOUP,ONE\r\n</pre>"))
+      << seen.body;
+  EXPECT_FALSE(Has(seen.body, "cut for display"));
+
+  /* A template that fails: 422 with the column, and the preview says the same. */
+  ASSERT_EQ(303, SaveNew(ada_, Of("boom", {{"col0_field", "title"},
+                                      {"col0_template", "value-boom"}, {"format", "csv"}}))
+                     .status);
+  const Reply failed = Get("/v/boom", ada_);
+  EXPECT_EQ(422, failed.status) << failed.raw;
+  EXPECT_EQ("The template for column `title` failed.\n", failed.body);
+  const Reply why = Preview("boom", ada_);
+  EXPECT_TRUE(Has(why.body, "The template for column `title` failed.")) << why.body;
+
+  /* What a template prints is text on the admin page. */
+  Recipe("<i>x</i>");
+  const Reply inert = Preview("shout", ada_);
+  EXPECT_TRUE(Has(inert.body, "&lt;I&gt;X&lt;/I&gt;")) << "escaped in the file preview";
+  EXPECT_FALSE(Has(inert.body, "<I>X</I>")) << inert.body;
+}
+
+/* A long file is cut for display, between characters. */
+TEST_F(ViewsAdmin, ALongFileIsCutForDisplayBetweenCharacters) {
+  Open();
+  std::string long_note;
+  for (int i = 0; i < 500; i++) {
+    long_note += "\xC3\xA9";
+  }
+  for (int i = 0; i < 70; i++) {
+    Noted("Soup", {long_note});
+  }
+  Permit("Export recipes", "export", NULL, {"admin"});
+  ASSERT_EQ(303, SaveNew(ada_, Of("long", {{"col0_field", "notes"}, {"format", "csv"}})).status);
+  const Reply seen = Preview("long", ada_);
+  EXPECT_TRUE(Has(seen.body, "it is cut for display"));
+  const std::string open = "<pre class=\"file\">";
+  const size_t at = seen.body.find(open);
+  ASSERT_NE(std::string::npos, at);
+  const std::string shown =
+      seen.body.substr(at + open.size(), seen.body.find("</pre>", at) - at - open.size());
+  /* A line of the header's seven bytes and then rows of 1002: the 64 KiB end
+   * within a character. */
+  EXPECT_EQ(65535u, shown.size());
+  EXPECT_EQ("\xC3\xA9", shown.substr(shown.size() - 2));
+}
+
+/* No stored view is read-only here, so the form is told to say it is. */
+TEST_F(ViewsAdmin, AViewTheFormCannotHoldIsReadOnlyAndNotSaved) {
+  Open();
+  ASSERT_EQ(303, SaveNew(ada_, Recipes()).status);
+  const std::string before = Stored("recipes");
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  ASSERT_TRUE(Has(edit.body, "value=\"save\""));
+  struct Unfit {
+    Unfit() { gdefweb_viewform_test_unfit(1); }
+    ~Unfit() { gdefweb_viewform_test_unfit(0); }
+  } unfit;
+  const Reply shown = Get("/admin/views/recipes", ada_);
+  EXPECT_TRUE(Has(shown.body, "It is shown read-only and cannot be saved from here."));
+  EXPECT_TRUE(Has(shown.body, "<fieldset disabled>"));
+  EXPECT_FALSE(Has(shown.body, "value=\"save\""));
+  const Reply posted = Press(edit.body, "save", ada_, {{"col0_label", "Changed"}});
+  EXPECT_EQ(200, posted.status) << posted.raw;
+  EXPECT_TRUE(Has(posted.body, "Not saved: this view is read-only here.")) << posted.body;
+  EXPECT_EQ(before, Stored("recipes"));
+}
+
+/* A box ticked on a column with no path keeps the row, to be refused. */
+TEST_F(ViewsAdmin, ATickedColumnRowWithNoPathIsNotDropped) {
+  Open();
+  const Reply sent = SaveNew(ada_, Of("ticked", {{"col0_field", "title"}, {"col1_each", "1"}}));
+  EXPECT_EQ(200, sent.status) << sent.raw;
+  EXPECT_TRUE(Has(sent.body, "Not saved")) << sent.body;
+  EXPECT_EQ("", ViewId("ticked"));
+}
 }  // namespace
 
 /* The web host gives each request its tenant's subject keys: a personal value
@@ -2193,8 +2314,15 @@ TEST_F(ViewsAdmin, WhatCodeCanBuildTheFormHoldsAndSavesUnchanged) {
   for (const auto & one : {std::make_pair("as-json", GDEFCORE_VIEWDEF_JSON),
            std::make_pair("as-csv", GDEFCORE_VIEWDEF_CSV)}) {
     GDEFCORE_ViewDef file = definition(one.first, kType);
-    file.fields = fields;
-    file.field_count = 1;
+    /* A file view's columns name value templates, one of them for each item. */
+    GDEFCORE_ViewDef_Field written[2] = {field("title", NULL), field("notes", "Notes")};
+    for (GDEFCORE_ViewDef_Field & w : written) {
+      w.value_template = "value-upper";
+      w.value_template_len = 11;
+    }
+    written[1].value_each = 1;
+    file.fields = written;
+    file.field_count = 2;
     file.filter_count = 0;
     file.filters = NULL;
     file.format = one.second;
