@@ -638,6 +638,21 @@ PLANT_NEED_TEXT='escaped in the file preview'
 plant file-preview-not-escaped $V testViews "$T_BUILT" \
   '             page_esc(page, file.body, n) != 0' \
   '             page_add(page, file.body, n) != 0'
+PLANT_NEED_TEXT='closed.body'
+plant file-preview-skipped-when-the-page-fails $V testViews \
+  'ViewsAdmin.AFileIsPreviewedWhenItsPageTemplateFails' \
+  '  with_file = def->format != GDEFCORE_VIEWDEF_PAGE && !unresolved && rc != GDEFCORE_ERR_OOM &&' \
+  '  with_file = def->format != GDEFCORE_VIEWDEF_PAGE && !unresolved && rc == GDEFCORE_OK &&'
+PLANT_NEED_TEXT='unsigned'
+plant new-template-created-unsigned src/admin.c testTpladmin "$T_NEW" \
+  '      gdefcore_form_check(catalog, request, keyring, root, root_len, session, session_len,
+          (const char *)raw, raw_n, NULL) != GDEFCORE_OK ||
+      token_meta(raw, raw_n, form_id, sizeof form_id, &form_len, target, &base) != 0 ||
+      memcmp(target, self, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
+      strlen(act == A_SAVE ? "tpl-create" : "tpl-new-check") != form_len ||' \
+  '      token_meta(raw, raw_n, form_id, sizeof form_id, &form_len, target, &base) != 0 ||
+      memcmp(target, self, GDEFCORE_PUBLIC_ID_LEN) != 0 ||
+      strlen(act == A_SAVE ? "tpl-create" : "tpl-new-check") != form_len ||'
 PLANT_NEED_TEXT='read-only here'
 plant read-only-save-not-refused $V testViews \
   'ViewsAdmin.AViewTheFormCannotHoldIsReadOnlyAndNotSaved' \

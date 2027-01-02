@@ -206,7 +206,8 @@ It is shown in a sandboxed frame: what a template prints runs and posts
 nothing on the admin page.
 
 A preview of a CSV or JSON view also shows the first 64 KiB of the file, as
-text, so what its value templates print is seen before the view is published,
+text, whether or not the page above it could be drawn, so what its value
+templates print is seen before the view is published,
 and says when the file is cut for display. Where the file is refused, the
 reason is shown; where none is written for this reader, the page says that
 either they may not export these records or a value template the view names is
@@ -245,7 +246,8 @@ template the principal may not edit is answered like one that does not exist.
 `_`), a kind from those the principal may edit, and a body, with Validate,
 Preview and Create. The write carries the request, so whether this person may
 make this template is the core's decision. A name another template has is
-refused, whether or not this person may see that one.
+refused, whether or not this person may see that one. A template that code
+stored under the name `+new` is linked to as `/admin/templates/%2Bnew`.
 Nothing denies: a module can add a grant (the pages of one classification, for
 its people), once `gdefweb_server_set_host()` has given the server the process's
 module host, and cannot take one away. The rules are in defiant-core's

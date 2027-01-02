@@ -446,6 +446,23 @@ TEST_F(TplAdmin, ANewTemplateIsMadeByWhoMayEditItsKindAndUnderAFreeName) {
   refused(broken, "the template does not validate", "mine");
   EXPECT_TRUE(Has(broken, "value=\"mine\"")) << "what was typed is given back";
   EXPECT_TRUE(Has(broken, "use nope;"));
+  /* A create whose token is not signed, or is not there, writes nothing. */
+  {
+    const std::string page = Get(path, cookie_).body;
+    std::string create = InputValue(page, "token", 1);
+    ASSERT_GT(create.size(), 8u);
+    create[create.size() - 6] = create[create.size() - 6] == 'A' ? 'B' : 'A';
+    const std::string fields = "&name=unsigned&kind=core.viewvalue&body=" + Enc(good) +
+                               "&do=create";
+    for (const std::string & tokens :
+        {"token=" + InputValue(page, "token", 0) + "&token=" + create, std::string("x=1")}) {
+      const Reply sent = PostRaw(path, cookie_, tokens + fields);
+      ASSERT_EQ(303, sent.status) << sent.raw;
+      refused(Get(HeaderValue(sent, "Location").c_str(), cookie_).body, "form is out of date",
+          "unsigned");
+      EXPECT_EQ("!", Stored("unsigned", "body"));
+    }
+  }
   /* The check token is not the create token. */
   refused(post("create", "mine", good, "core.viewvalue", 0), "form is out of date", "mine");
   /* Validate and preview write nothing. */
@@ -1190,6 +1207,37 @@ TEST_F(TplAdmin, ANameWithSpacesAndMarkupIsAddressable) {
                     .find("/admin/templates/my%20page%20%26%20%3Cb%3E/r/"));
   EXPECT_TRUE(Has(Get(HeaderValue(sent, "Location").c_str(), cookie_).body, "Saved."));
   EXPECT_EQ("<p>changed</p>", Stored("my page & <b>", "body"));
+}
+
+/* The address of the form of a new template hides no template of that name. */
+TEST_F(TplAdmin, ATemplateNamedAsTheNewFormsAddressIsStillOpened) {
+  Open({"core.pane"});
+  {
+    GDEFCORE_Catalog * catalog = Catalog();
+    char tid[GDEFCORE_PUBLIC_ID_LEN + 1];
+    GDEFCORE_Changeset * cs = NULL;
+    GDEFCORE_Value values[3];
+    const char * slots[3] = {"+new", "<p>odd</p>", "core.pane"};
+    size_t lens[3] = {strlen(slots[0]), strlen(slots[1]), strlen(slots[2])};
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog, "core.template", 13, tid, NULL));
+    Val(&values[0], "name", &slots[0], &lens[0]);
+    Val(&values[1], "body", &slots[1], &lens[1]);
+    Val(&values[2], "kind", &slots[2], &lens[2]);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, tid, GDEFCORE_PUBLIC_ID_LEN, "en", 2, values, 3));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.template", 13));
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+  const Reply list = Get("/admin/templates", cookie_);
+  EXPECT_TRUE(Has(list.body, "href=\"/admin/templates/%2Bnew\"")) << list.body;
+  const Reply page = Get("/admin/templates/%2Bnew", cookie_);
+  EXPECT_TRUE(Has(page.body, "<h1>Template +new</h1>")) << page.body;
+  EXPECT_TRUE(Has(page.body, "&lt;p&gt;odd&lt;/p&gt;"));
+  const Reply form = Get("/admin/templates/+new", cookie_);
+  EXPECT_TRUE(Has(form.body, "action=\"/admin/templates/+new\"")) << form.body;
+  EXPECT_FALSE(Has(form.body, "&lt;p&gt;odd&lt;/p&gt;"));
 }
 
 TEST_F(TplAdmin, AVisitorAndAnOrdinaryAccountSeeNothing) {

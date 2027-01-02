@@ -2967,7 +2967,9 @@ enum {
   N_BAD_NAME
 };
 
-/* The address of the form of a new template. The form makes no name with a `+`. */
+/* The address of the form of a new template: this segment as it is written. A
+ * template of that name, which code can store, is linked to with its `+`
+ * encoded and so keeps an address of its own. */
 #define TPL_NEW "+new"
 
 struct Flash {
@@ -4896,7 +4898,8 @@ static int tpl_route(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog
   } else {
     return unknown_admin(method, out);
   }
-  if (strcmp(name, TPL_NEW) == 0) {
+  if ((size_t)(tail - rest) == sizeof TPL_NEW - 1 &&
+      memcmp(rest, TPL_NEW, sizeof TPL_NEW - 1) == 0) {
     return history ? unknown_admin(method, out)
                    : tpl_new(alloc, catalog, request, keyring, root, root_len, session,
                          session_len, method, nonce, body, body_len, out);

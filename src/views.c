@@ -419,6 +419,7 @@ static int preview_section(struct Ctx * c, struct Page * page, const char * enti
   size_t n = 0;
   int unfit = 0;
   int failed;
+  int unresolved = 0;
   int with_file;
   GDEFCORE_Result rc;
   if (page_str(page, "<h2>Preview</h2>") != 0) {
@@ -488,6 +489,7 @@ static int preview_section(struct Ctx * c, struct Page * page, const char * enti
     why[0] = '\0';
     if (gdefcore_viewdef_validate(c->catalog, def, why, sizeof why) != GDEFCORE_OK &&
         why[0] != '\0') {
+      unresolved = 1;
       failed = page_str(page, "<p>The saved view does not run: ") != 0 ||
                page_esc(page, why, strlen(why)) != 0 || page_str(page, "</p>") != 0;
     } else {
@@ -497,8 +499,12 @@ static int preview_section(struct Ctx * c, struct Page * page, const char * enti
     failed = rc == GDEFCORE_ERR_OOM ||
              page_str(page, "<p>The saved view does not run.</p>") != 0;
   }
-  with_file = def->format != GDEFCORE_VIEWDEF_PAGE &&
-              (rc == GDEFCORE_OK || run.refusal == GDEFCORE_VIEWRUN_TOO_LARGE);
+  /* A file is not drawn by the view's template, so what fails the page above
+   * says nothing about it. Only what stops both is left out: a view that does
+   * not resolve, a value that cannot be used, and the row budget, said once. */
+  with_file = def->format != GDEFCORE_VIEWDEF_PAGE && !unresolved && rc != GDEFCORE_ERR_OOM &&
+              run.refusal != GDEFCORE_VIEWRUN_BAD_ARGUMENT &&
+              run.refusal != GDEFCORE_VIEWRUN_OVER_BUDGET;
   result_free(c->catalog, &run);
   if (!failed && with_file) {
     failed = preview_file(c, page, def, &options) != 0;

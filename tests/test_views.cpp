@@ -40,7 +40,9 @@
 #include <map>
 
 /* src/viewform.h, for the read-only page alone. */
-extern "C" void gdefweb_viewform_test_unfit(int on);
+extern "C" {
+#include "../src/viewform.h"
+}
 
 namespace {
 
@@ -1342,6 +1344,41 @@ TEST_F(ViewsAdmin, ATemplatedColumnIsBuiltInTheEditorAndExported) {
   const Reply inert = Preview("shout", ada_);
   EXPECT_TRUE(Has(inert.body, "&lt;I&gt;X&lt;/I&gt;")) << "escaped in the file preview";
   EXPECT_FALSE(Has(inert.body, "<I>X</I>")) << inert.body;
+}
+
+/* The file is shown whether or not the page above it could be drawn: its
+ * template draws the page and has no part in the file. */
+TEST_F(ViewsAdmin, AFileIsPreviewedWhenItsPageTemplateFails) {
+  Open();
+  GrantTemplateKinds(id_, {"core.viewresult"});
+  Recipe("Soup", "main", "one");
+  Permit("Export recipes", "export", NULL, {"admin"});
+  const Reply form = Get("/admin/templates/+new", ada_);
+  const Reply sent = Press(form.body, "create", ada_, {{"name", "spin-page"},
+      {"kind", "core.viewresult"}, {"body", "<% while (true) {} %>"}});
+  ASSERT_EQ(303, sent.status) << sent.raw;
+  ASSERT_TRUE(Has(Get(HeaderValue(sent, "Location").c_str(), ada_).body, "Saved."));
+  const std::string file = "<pre class=\"file\">title\r\nSoup\r\n</pre>";
+  /* A page its template cannot finish. */
+  ASSERT_EQ(303, SaveNew(ada_, Of("spun", {{"col0_field", "title"}, {"format", "csv"},
+                                      {"template", "spin-page"}})).status);
+  const Reply large = Preview("spun", ada_);
+  EXPECT_TRUE(Has(large.body, "more than its template has the budget to draw")) << large.body;
+  EXPECT_TRUE(Has(large.body, file.c_str())) << large.body;
+  /* A view the editor may not run draws nothing, and the file says why none
+   * is written. */
+  Permit("Browse recipes", "browse", NULL, {});
+  ASSERT_EQ(303, SaveNew(ada_, Of("closed", {{"col0_field", "title"}, {"format", "csv"},
+                                      {"permission", "browse"}})).status);
+  const Reply closed = Preview("closed", ada_);
+  EXPECT_TRUE(Has(closed.body, "The saved view shows you nothing.")) << closed.body;
+  EXPECT_TRUE(Has(closed.body, "<h3>The file</h3>")) << closed.body;
+  EXPECT_TRUE(Has(closed.body, "No file is written for you")) << closed.body;
+  /* A page view has no file. */
+  ASSERT_EQ(303, SaveNew(ada_, Of("paged", {{"col0_field", "title"}})).status);
+  const Reply page = Preview("paged", ada_);
+  EXPECT_TRUE(Has(page.body, "<iframe class=\"preview\"")) << page.body;
+  EXPECT_FALSE(Has(page.body, "<h3>The file</h3>")) << page.body;
 }
 
 /* A long file is cut for display, between characters. */
