@@ -137,8 +137,8 @@ plant reason-dropped $V testViews "$T_REFUSE" \
 # A new form may replace a view that is there.
 PLANT_NEED_TEXT='a view of that name exists already'
 plant new-replaces-existing $V testViews "$T_REFUSE" \
-  '    } else if (entity[0] == '"'"'\0'"'"' && view_entity(c, gdefweb_viewform_name(d), own)) {' \
-  '    } else if (0 && view_entity(c, gdefweb_viewform_name(d), own)) {'
+  '  } else if (entity[0] == '"'"'\0'"'"' && view_entity(c, gdefweb_viewform_name(d), own)) {' \
+  '  } else if (0 && view_entity(c, gdefweb_viewform_name(d), own)) {'
 
 # A delete does not need the name typed.
 PLANT_NEED_TEXT='Nothing was changed'
@@ -457,8 +457,8 @@ T_RENAME='ViewsAdmin.ARenameKeepsTheViewAndFreesTheOldName'
 # A view is renamed with nothing typed to say so.
 PLANT_NEED_TEXT='a rename without the present name'
 plant rename-without-the-name $V testViews "$T_RENAME" \
-  '      if (reason == NULL && renamed && strcmp(gdefweb_viewform_old_name(d), route_name) != 0) {' \
-  '      if (0 && reason == NULL && renamed) {'
+  '    if (reason == NULL && renamed && strcmp(gdefweb_viewform_old_name(d), route_name) != 0) {' \
+  '    if (0 && reason == NULL && renamed) {'
 
 # A changed name saves a second view beside the first.
 PLANT_NEED_TEXT='the entity the view had'
@@ -510,5 +510,96 @@ plant editor-takes-a-handler $V testViews \
   'ViewsAdmin.TheBlogViewIsBuiltInTheEditorAndItsPageShowsIt' \
   '#define SAVE_BUTTON "<p><button' \
   '#define SAVE_BUTTON "<p onclick=\"s()\"><button'
+
+# A stranger's post is given room for a view.
+PLANT_NEED_TEXT='no session'
+plant stranger-given-room src/server.c testViews \
+  'ViewsAdmin.APostOfAStrangersSizeIsHeldToAForms' \
+  '              may_post_views(server, peer_addr, head_req)) {' \
+  '              (may_post_views(server, peer_addr, head_req) || 1)) {'
+
+# A post whose token does not check is redrawn with a good one.
+PLANT_NEED_TEXT='a redraw that can be saved'
+plant bad-token-redrawn $V testViews \
+  'ViewsAdmin.ARowButtonSavesNothingAndKeepsTheBaseRevision' \
+  '  if (!valid ||' \
+  '  if (valid &&'
+
+# A form of a view that is gone is dropped.
+PLANT_NEED_TEXT='renamed or deleted'
+plant gone-form-dropped $V testViews \
+  'ViewsAdmin.AFormOfARenamedViewKeepsWhatWasTypedAndSavesNothing' \
+  '      return posted_form ? gone_post(' \
+  '      return 0 ? gone_post('
+
+# A token signed for another view is taken.
+PLANT_NEED_TEXT='renamed or deleted'
+plant another-views-token-taken $V testViews \
+  'ViewsAdmin.AFormOfARenamedViewKeepsWhatWasTypedAndSavesNothing' \
+  '      strncmp(target, entity[0] != '"'"'\0'"'"' ? entity : principal, GDEFCORE_PUBLIC_ID_LEN) != 0) {' \
+  '      0) {'
+
+# A preview draws the stored view over what was typed.
+PLANT_NEED_TEXT='Unsaved'
+plant preview-drops-the-edits $V testViews \
+  'ViewsAdmin.APreviewKeepsWhatIsTypedAndRunsTheSavedView' \
+  '    result = form_page(c, d, entity,' \
+  '    result = form_page(c, preview ? NULL : d, entity,'
+
+# A ticked list row with no path is dropped.
+PLANT_NEED_TEXT='&list0_optional=1'
+plant ticked-list-row-dropped $F testViews \
+  'ViewsAdmin.ASettingOnARowWithNoPathOrNameIsRefused' \
+  '|| !empty(l->trim) || l->optional;' \
+  '|| !empty(l->trim);'
+
+# A ticked path rule with no path is dropped.
+PLANT_NEED_TEXT='&rule0_unchecked=1'
+plant ticked-rule-dropped $F testViews \
+  'ViewsAdmin.ASettingOnARowWithNoPathOrNameIsRefused' \
+  '    if (g == G_RULE && (f->rule[i].unchecked || f->rule[i].unpublished)) {' \
+  '    if (0) {'
+
+# A row with settings and no path is not said.
+PLANT_NEED_TEXT='&sort0_key0_desc=1'
+plant unnamed-row-not-said $F testViews \
+  'ViewsAdmin.ASettingOnARowWithNoPathOrNameIsRefused' \
+  '  if (unnamed_row(f) != NULL) {' \
+  '  if (0) {'
+
+# The preview permission is asked of views at large.
+PLANT_NEED_TEXT='takes the permission'
+plant preview-permission-not-of-the-view $V testViews \
+  'ViewsAdmin.APreviewPermissionIsJudgedOnTheViewItself' \
+  'sizeof GDEFCORE_VIEW_UNCHECKED - 1, kViewType, sizeof kViewType - 1, entity,' \
+  'sizeof GDEFCORE_VIEW_UNCHECKED - 1, kViewType, sizeof kViewType - 1, (0 ? entity : NULL),'
+
+# A personal field is offered as a sort key.
+PLANT_NEED_TEXT='a personal sort key'
+plant help-sorts-by-a-personal-field $H testViews \
+  'ViewsAdmin.TheHelpKeepsAPersonalFieldToWhatItMayDo' \
+  '  if (through == 0 && !f->personal) {' \
+  '  if (through == 0) {'
+
+# Fields the targets do not agree on are offered.
+PLANT_NEED_TEXT='a number on the other'
+plant help-targets-need-not-agree $H testViews \
+  'ViewsAdmin.TheHelpOffersWhatTheTargetsOfAReferenceAgreeOn' \
+  '            agreed = !g->hidden && g->type == f->type' \
+  '            agreed = !g->hidden && 1'
+
+# A reference to a closed type is followed.
+PLANT_NEED_TEXT='a closed type followed'
+plant help-follows-a-closed-type $H testViews \
+  'ViewsAdmin.TheHelpOffersWhatTheTargetsOfAReferenceAgreeOn' \
+  '    if (closed_type(f->targets.at[i])) {' \
+  '    if (0) {'
+
+# A step's id is offered over the cap.
+PLANT_NEED_TEXT='a path over the cap'
+plant help-offers-a-path-over-the-cap $H testViews \
+  'ViewsAdmin.TheHelpOffersNoPathOverTheCap' \
+  '  char * id = strlen(step) + sizeof ".@id" - 1 <= GDEFCORE_VIEWDEF_MAX_PATH' \
+  '  char * id = strlen(step) <= GDEFCORE_VIEWDEF_MAX_PATH'
 
 plant_finish

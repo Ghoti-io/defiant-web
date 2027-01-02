@@ -442,7 +442,10 @@ static void gather_base(struct Help * h) {
 static void gather_step(struct Help * h, const char * step, const struct Strings * types,
     int list, enum Set said) {
   char * prefix = copy(h, step, strlen(step), ".");
-  char * id = copy(h, step, strlen(step), ".@id");
+  /* The step fits; the path to its id is longer and may not. */
+  char * id = strlen(step) + sizeof ".@id" - 1 <= GDEFCORE_VIEWDEF_MAX_PATH
+                  ? copy(h, step, strlen(step), ".@id")
+                  : NULL;
   add(h, S_RECORD, step);
   if (list) {
     add(h, S_LIST, step);

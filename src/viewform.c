@@ -114,6 +114,7 @@ static const size_t kGroupCap[G_COUNT] = {GDEFCORE_VIEWDEF_MAX_FIELDS, GDEFCORE_
 
 struct ViewForm {
   const GDEFWEB_Allocator * alloc;
+  int no_buttons; /* drawn outside any form, with nothing to press */
   char * name;
   char * type;
   char * format_text; /* as posted */
@@ -586,7 +587,8 @@ static const char * place(struct ViewForm * f, const char * name, struct Slot * 
   int g;
   slot->kind = K_LINE;
   slot->text = NULL;
-  if (strcmp(name, "token") == 0 || strcmp(name, "do") == 0) {
+  /* `p_...` is an example value of the preview, which is read by its caller. */
+  if (strcmp(name, "token") == 0 || strcmp(name, "do") == 0 || strncmp(name, "p_", 2) == 0) {
     slot->kind = K_IGNORED;
     return NULL;
   }
@@ -786,10 +788,12 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
   if (g == G_LIST) {
     const struct List * l = &f->list[i];
     int posted = l->path != NULL || l->cap != NULL || l->trim != NULL;
-    int filled = !empty(l->path) || !empty(l->cap) || !empty(l->trim);
+    /* A box ticked is a setting as a typed text is: its row is kept, to be
+     * refused by name rather than dropped. */
+    int filled = !empty(l->path) || !empty(l->cap) || !empty(l->trim) || l->optional;
     for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
       posted |= l->key[k].path != NULL;
-      filled |= !empty(l->key[k].path);
+      filled |= !empty(l->key[k].path) || l->key[k].descending;
     }
     return filled ? ROW_FILLED : (posted ? ROW_BLANK : ROW_ABSENT);
   }
@@ -797,7 +801,7 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
     const struct Filter * r = &f->filter[i];
     int posted = r->condition != NULL || r->name != NULL;
     /* A parameter's name alone is nothing typed: the form wrote it. */
-    int filled = !empty(r->condition) || !empty(r->name);
+    int filled = !empty(r->condition) || !empty(r->name) || r->optional;
     for (k = 0; k < GDEFCORE_VIEWDEF_MAX_ARGS; k++) {
       posted |= r->bind[k].param != NULL || r->bind[k].arg != NULL || r->bind[k].constant != NULL;
       filled |= !empty(r->bind[k].arg) || !empty(r->bind[k].constant);
@@ -806,6 +810,9 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
   }
   if (g == G_RULE || g == G_ACTION) {
     const char * text = g == G_RULE ? f->rule[i].path : f->act[i].name;
+    if (g == G_RULE && (f->rule[i].unchecked || f->rule[i].unpublished)) {
+      return ROW_FILLED;
+    }
     if (text == NULL) {
       return ROW_ABSENT;
     }
@@ -813,6 +820,10 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
   }
   if (g == G_ARG) {
     const struct Arg * a = &f->arg[i];
+    /* The source an empty row is drawn with says nothing; another one does. */
+    if (a->source > GDEFCORE_VIEW_SOURCE_URL) {
+      return ROW_FILLED;
+    }
     if (a->name == NULL && a->value == NULL) {
       return ROW_ABSENT;
     }
@@ -824,7 +835,7 @@ static int row_state(const struct ViewForm * f, int g, size_t i) {
     int filled = !empty(s->name) || !empty(s->label);
     for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
       posted |= s->key[k].path != NULL;
-      filled |= !empty(s->key[k].path);
+      filled |= !empty(s->key[k].path) || s->key[k].descending;
     }
     return filled ? ROW_FILLED : (posted ? ROW_BLANK : ROW_ABSENT);
   }
@@ -899,12 +910,12 @@ static void row_swap(struct ViewForm * f, int g, size_t from, size_t to) {
   }
 }
 
-/* Close up the keys of a sort or a list: one with no path is none. */
+/* Close up the keys of a sort or a list: one with nothing in it is none. */
 static void keys_settle(struct ViewForm * f, struct Key * key, size_t * nkey) {
   size_t k;
   size_t n = 0;
   for (k = 0; k < GDEFCORE_VIEWDEF_MAX_SORT_KEYS; k++) {
-    if (empty(key[k].path)) {
+    if (empty(key[k].path) && !key[k].descending) {
       drop(f, key[k].path);
       key[k].path = NULL;
       key[k].descending = 0;
@@ -1029,6 +1040,41 @@ int gdefweb_viewform_bind(struct ViewForm * f, GDEFCORE_Catalog * catalog, int a
   return rc;
 }
 
+/* The reason a row is refused for having settings and nothing to hang them
+ * on, or NULL. The core would say less, and of a sort key nothing at all. */
+static const char * unnamed_row(const struct ViewForm * f) {
+  size_t i;
+  size_t k;
+  for (i = 0; i < f->count[G_LIST]; i++) {
+    if (empty(f->list[i].path)) {
+      return "a list row has settings and no path";
+    }
+    for (k = 0; k < f->list[i].nkey; k++) {
+      if (empty(f->list[i].key[k].path)) {
+        return "a list's order is marked descending and has no path";
+      }
+    }
+  }
+  for (i = 0; i < f->count[G_FILTER]; i++) {
+    if (empty(f->filter[i].condition) && empty(f->filter[i].name)) {
+      return "a filter row has settings and neither a condition nor a name";
+    }
+  }
+  for (i = 0; i < f->count[G_SORT]; i++) {
+    for (k = 0; k < f->sort[i].nkey; k++) {
+      if (empty(f->sort[i].key[k].path)) {
+        return "a sort key is marked descending and has no path";
+      }
+    }
+  }
+  for (i = 0; i < f->count[G_RULE]; i++) {
+    if (empty(f->rule[i].path)) {
+      return "a path rule row has a box ticked and no path";
+    }
+  }
+  return NULL;
+}
+
 /* Drop the empty rows of group @p g, apply @p action to it, and close up what
  * is left. A button names the row by the index it was drawn with, which is the
  * one it was posted with. */
@@ -1116,6 +1162,9 @@ int gdefweb_viewform_from_body(struct ViewForm * f, const char * body, size_t bo
   }
   for (i = 0; i < f->count[G_FILTER]; i++) {
     binds_settle(f, &f->filter[i]);
+  }
+  if (unnamed_row(f) != NULL) {
+    *unsavable = unnamed_row(f);
   }
   f->format = format_of(str(f->format_text));
   if (f->format < 0) {
@@ -1329,26 +1378,31 @@ static int select_of(struct Page * page, const char * name, const char * const *
   return page_str(page, "</select>");
 }
 
-static int button(struct Page * page, const char * action, const char * label) {
+static int button(struct Page * page, const struct ViewForm * f, const char * action,
+    const char * label) {
+  if (f->no_buttons) {
+    return 0;
+  }
   return page_str(page, "<button type=\"submit\" name=\"do\" value=\"") != 0 ||
          esc(page, action) != 0 || page_str(page, "\">") != 0 || esc(page, label) != 0 ||
          page_str(page, "</button> ");
 }
 
 /* A row's own buttons: none on an empty one. */
-static int row_buttons(struct Page * page, int g, size_t i, size_t count) {
+static int row_buttons(struct Page * page, const struct ViewForm * f, int g, size_t i,
+    size_t count) {
   char action[32];
   if (i >= count) {
     return 0;
   }
   if (i > 0) {
     snprintf(action, sizeof action, "up-%s-%zu", kGroupName[g], i);
-    if (button(page, action, "Move up") != 0) {
+    if (button(page, f, action, "Move up") != 0) {
       return -1;
     }
   }
   snprintf(action, sizeof action, "remove-%s-%zu", kGroupName[g], i);
-  return button(page, action, "Remove");
+  return button(page, f, action, "Remove");
 }
 
 /* The rows of a group to draw: those it holds, and its empty ones within the
@@ -1364,7 +1418,7 @@ static int add_button(struct Page * page, const struct ViewForm * f, int g, cons
     return 0;
   }
   snprintf(action, sizeof action, "add-%s", kGroupName[g]);
-  return page_str(page, "<p>") != 0 || button(page, action, label) != 0 ||
+  return page_str(page, "<p>") != 0 || button(page, f, action, label) != 0 ||
          page_str(page, "</p>") != 0;
 }
 
@@ -1381,7 +1435,7 @@ static int draw_columns(struct Page * page, const struct ViewForm * f) {
     }
     snprintf(key, sizeof key, "col%zu_label", i);
     if (input(page, "Heading", key, f->col[i].label, 0) != 0 ||
-        row_buttons(page, G_COL, i, f->count[G_COL]) != 0 || page_str(page, "</p>") != 0) {
+        row_buttons(page, f, G_COL, i, f->count[G_COL]) != 0 || page_str(page, "</p>") != 0) {
       return -1;
     }
   }
@@ -1427,7 +1481,7 @@ static int draw_lists(struct Page * page, const struct ViewForm * f) {
     }
     snprintf(key, sizeof key, "list%zu_cap", i);
     if (input(page, "Most items (empty for the site's default)", key, l->cap, 0) != 0 ||
-        row_buttons(page, G_LIST, i, f->count[G_LIST]) != 0 || page_str(page, "</p>") != 0 ||
+        row_buttons(page, f, G_LIST, i, f->count[G_LIST]) != 0 || page_str(page, "</p>") != 0 ||
         draw_keys(page, "list", i, l->key, l->nkey, "Order by", NULL) != 0) {
       return -1;
     }
@@ -1496,7 +1550,7 @@ static int draw_filters(struct Page * page, const struct ViewForm * f) {
         (!r->optional && strcmp(str(r->condition), kPublished) == 0 &&
             page_str(page, "<em>The published filter: only published entries are listed.</em> ") !=
                 0) ||
-        row_buttons(page, G_FILTER, i, f->count[G_FILTER]) != 0 ||
+        row_buttons(page, f, G_FILTER, i, f->count[G_FILTER]) != 0 ||
         page_str(page, "</p></fieldset>") != 0) {
       return -1;
     }
@@ -1518,7 +1572,7 @@ static int draw_sorts(struct Page * page, const struct ViewForm * f) {
     }
     snprintf(key, sizeof key, "sort%zu_label", i);
     if (input(page, "Label", key, s->label, 0) != 0 ||
-        row_buttons(page, G_SORT, i, f->count[G_SORT]) != 0 || page_str(page, "</p>") != 0 ||
+        row_buttons(page, f, G_SORT, i, f->count[G_SORT]) != 0 || page_str(page, "</p>") != 0 ||
         draw_keys(page, "sort", i, s->key, s->nkey, "By", "view-sorts") != 0 ||
         page_str(page, "</fieldset>") != 0) {
       return -1;
@@ -1549,7 +1603,7 @@ static int draw_args(struct Page * page, const struct ViewForm * f) {
     }
     snprintf(key, sizeof key, "arg%zu_value", i);
     if (area(page, "Value or default", key, a->value, "1") != 0 ||
-        row_buttons(page, G_ARG, i, f->count[G_ARG]) != 0 || page_str(page, "</p>") != 0) {
+        row_buttons(page, f, G_ARG, i, f->count[G_ARG]) != 0 || page_str(page, "</p>") != 0) {
       return -1;
     }
   }
@@ -1582,7 +1636,7 @@ static int draw_access(struct Page * page, const struct ViewForm * f) {
     }
     snprintf(key, sizeof key, "rule%zu_unpublished", i);
     if (checkbox(page, key, r->unpublished, "Records need not be published") != 0 ||
-        row_buttons(page, G_RULE, i, f->count[G_RULE]) != 0 || page_str(page, "</p>") != 0) {
+        row_buttons(page, f, G_RULE, i, f->count[G_RULE]) != 0 || page_str(page, "</p>") != 0) {
       return -1;
     }
   }
@@ -1594,7 +1648,7 @@ static int draw_access(struct Page * page, const struct ViewForm * f) {
   for (i = 0; i < drawn(f, G_ACTION); i++) {
     snprintf(key, sizeof key, "action%zu_name", i);
     if (page_str(page, "<p>") != 0 || input(page, "Action", key, f->act[i].name, 0) != 0 ||
-        row_buttons(page, G_ACTION, i, f->count[G_ACTION]) != 0 || page_str(page, "</p>") != 0) {
+        row_buttons(page, f, G_ACTION, i, f->count[G_ACTION]) != 0 || page_str(page, "</p>") != 0) {
       return -1;
     }
   }
@@ -1620,10 +1674,14 @@ static int draw_name(struct Page * page, const struct ViewForm * f, const char *
              : 0;
 }
 
+void gdefweb_viewform_without_buttons(struct ViewForm * form) {
+  form->no_buttons = 1;
+}
+
 int gdefweb_viewform_draw(struct Page * page, const struct ViewForm * f, const char * served) {
   const int format = f->format < 0 || f->format > 2 ? 0 : f->format;
   if (draw_name(page, f, served) != 0 || page_str(page, "<p>") != 0 || offering(page, "Type", "type", f->type, "view-types") != 0 ||
-      button(page, "show-paths", "Show paths") != 0 ||
+      button(page, f, "show-paths", "Show paths") != 0 ||
       page_str(page, "</p>") != 0 || draw_columns(page, f) != 0 || draw_lists(page, f) != 0 || draw_filters(page, f) != 0 ||
       draw_sorts(page, f) != 0 || draw_args(page, f) != 0 || draw_access(page, f) != 0 ||
       page_str(page, "<h2>Output</h2><p><label>A run gives ") != 0 ||

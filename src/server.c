@@ -1346,7 +1346,89 @@ static void in_free(const GDEFWEB_Allocator * alloc, struct InReq * in) {
   memset(in, 0, sizeof *in);
 }
 
-static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq * in) {
+/* Whether the head of a post carries the session of one who may open the views
+ * pages of the site it asks for. Only such a post may hold as much as a view
+ * does: anyone else is held to a form's size before a byte of it is kept. A
+ * question that cannot be answered is a no. */
+static int may_post_views(GDEFWEB_Server * server, const char * peer_addr,
+    const GHTTP_Request * head) {
+  const GHTTP_Headers * headers = ghttp_request_headers_const(head);
+  char * host = copy_header(server->alloc, headers, "Host");
+  char * forwarded = copy_header(server->alloc, headers, "X-Forwarded-Host");
+  char * cookie = copy_header(server->alloc, headers, "Cookie");
+  char session[1024];
+  char id[GDEFCORE_PUBLIC_ID_LEN + 1];
+  int found = 0;
+  int may = 0;
+  session[0] = '\0';
+  id[0] = '\0';
+  if (server->inst != NULL && server->has_root && host != NULL && forwarded != NULL &&
+      cookie != NULL && cookie[0] != '\0' &&
+      cookie_token(cookie, cookie_name(server), session, sizeof session) == 0 &&
+      session[0] != '\0') {
+    const char * asked =
+        listed(server->proxies, server->proxies_len, peer_addr) && forwarded[0] != '\0'
+            ? forwarded
+            : host;
+    const char * key = NULL;
+    size_t key_len = 0;
+    char * placement = NULL;
+    char * edition = NULL;
+    char * status = NULL;
+    size_t placement_n = 0;
+    size_t edition_n = 0;
+    size_t status_n = 0;
+    GDEFSTOR_Limits limits;
+    host_key(asked, strlen(asked), &key, &key_len);
+    if (gdefcore_inst_resolve(server->inst, key, key_len, id, &placement, &placement_n,
+            &edition, &edition_n, &status, &status_n, &limits) == GDEFCORE_OK) {
+      found = status_n == strlen(kActive) && memcmp(status, kActive, status_n) == 0;
+      gdefcore_inst_text_free(server->inst, placement);
+      gdefcore_inst_text_free(server->inst, edition);
+      gdefcore_inst_text_free(server->inst, status);
+    } else {
+      found = default_site_host(server, key, key_len) &&
+              gdefcore_inst_default(server->inst, id) == GDEFCORE_OK;
+    }
+  }
+  if (found) {
+    GDEFCORE_Catalog * catalog = NULL;
+    GDEFCORE_Request * request = NULL;
+    GDEFCORE_Keyring * keyring = NULL;
+    uint8_t storage[16];
+    size_t tenant_n = 0;
+    if (gdefcore_inst_storage_key(server->inst, id, strlen(id), storage) == GDEFCORE_OK &&
+        gdefcore_inst_catalog_open(server->inst, id, strlen(id), &catalog) == GDEFCORE_OK) {
+      const uint8_t * tenant = gdefcore_catalog_tenant(catalog, &tenant_n);
+      gdefcore_catalog_bind_host(catalog, server->host);
+      keyring = gdefcore_inst_tenant_keyring(server->inst, id, strlen(id));
+      if (gdefcore_schema_status(server->host, gdefcore_catalog_store(catalog), tenant,
+              tenant_n, NULL, NULL) == GDEFCORE_OK &&
+          keyring != NULL &&
+          gdefcore_request_create(storage, sizeof storage, 0, 0, NULL, &request) ==
+              GDEFCORE_OK &&
+          gdefweb_admin_authenticated(catalog, request, keyring, server->root,
+              sizeof server->root, session)) {
+        GDEFCORE_Routes * routes = gdefweb_nav_open(catalog);
+        may = gdefweb_nav_follows(routes, request, "/admin/views", "core.admin-views");
+        gdefweb_nav_close(routes);
+      }
+    }
+    gdefcore_request_destroy(request);
+    gdefcore_catalog_destroy(catalog);
+  }
+  wipe(session, sizeof session);
+  if (cookie != NULL) {
+    wipe(cookie, strlen(cookie));
+  }
+  mem_free(server->alloc, cookie);
+  mem_free(server->alloc, forwarded);
+  mem_free(server->alloc, host);
+  return may;
+}
+
+static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, const char * peer_addr,
+    struct InReq * in) {
   GHTTP_Parser * parser = NULL;
   GHTTP_Limits limits;
   size_t body_cap = kBodyCap;
@@ -1428,7 +1510,8 @@ static int read_request(GDEFWEB_Server * server, GCU_Socket * sock, struct InReq
           }
           if (head_req != NULL && strcmp(ghttp_request_method(head_req), "POST") == 0 &&
               head_path != NULL && head_path_len > sizeof "/admin/views/" - 1 &&
-              memcmp(head_path, "/admin/views/", sizeof "/admin/views/" - 1) == 0) {
+              memcmp(head_path, "/admin/views/", sizeof "/admin/views/" - 1) == 0 &&
+              may_post_views(server, peer_addr, head_req)) {
             body_cap = kViewsBodyCap;
           }
         }
@@ -1962,7 +2045,7 @@ static void serve_connection(GDEFWEB_Server * server, GCU_Socket * sock,
   peer_text(peer, peer_addr, sizeof peer_addr);
   snprintf(client, sizeof client, "%s", peer_addr);
   memset(&in, 0, sizeof in);
-  if (read_request(server, sock, &in) != 0) {
+  if (read_request(server, sock, peer_addr, &in) != 0) {
     reply(server, sock, 400, "Bad Request", "", 0, NULL, NULL, "-", "/",
         client);
     gcu_socket_close(sock);

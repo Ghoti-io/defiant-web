@@ -66,7 +66,7 @@ int gdefweb_viewform_row_action(const char * action);
 
 /**
  * @brief Fill an empty form from a posted body, reading each pair once. Rows
- * whose text inputs are all empty are dropped, and @p action, when it is a row
+ * with nothing typed or ticked are dropped, and @p action, when it is a row
  * button, is applied.
  *
  * Returns 0, or -1 for no memory. A body with a pair the form has no place for
@@ -105,6 +105,10 @@ const char * gdefweb_viewform_confirm_name(const struct ViewForm * form);
 
 /** The present name a post typed to rename the view; never NULL. */
 const char * gdefweb_viewform_old_name(const struct ViewForm * form);
+
+/** Draw the form from here on with no row button, for a page that shows what
+ * was typed in no form. */
+void gdefweb_viewform_without_buttons(struct ViewForm * form);
 
 /** Draw the form's inputs and row buttons. @p served is the name the view is
  * stored under, or NULL for a new one; a stored one has the input a rename

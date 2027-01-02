@@ -31,6 +31,9 @@
  * Every action is a signed form that works with scripts off. A row button draws
  * the form again and saves nothing, and every redraw of a posted form carries
  * the token it was posted with, so the revision it was opened at still holds.
+ * A post whose token does not check, or whose view has been renamed or deleted,
+ * is answered with what was typed in no form and with no token: nothing of it
+ * can be sent again from that page.
  * A save is one changeset. One that turns checks off is shown the core's
  * confirmation and applied only when that comes back with the view's name
  * typed. A stored view's name is changed with the present one typed: the same
@@ -41,8 +44,9 @@
  * never drops one: the form is filled from the stored view, a definition is
  * built from it, and unless the two say the same the view is shown read-only.
  *
- * A preview runs the saved view, published or not, as the signed-in editor with
- * example argument values, and shows what it drew in a sandboxed frame: a
+ * Preview is a button of the view's form, so what is typed is still there
+ * afterwards. It runs the saved view, published or not, as the signed-in editor
+ * with example argument values, and shows what it drew in a sandboxed frame: a
  * template is site data and nothing it prints acts on the admin page. A preview
  * of a view with checks off takes the permission to write one. /v/<name> serves
  * the published view to a visitor (gdefcore_viewrun()).
@@ -504,12 +508,72 @@ static int confirm_block(struct Page * page, const char * lines) {
              : 0;
 }
 
+/* What a preview of the stored view takes, inside a form: an example value for
+ * each argument a visitor gives, as @p body held it, and the button. */
+static int preview_inputs(struct Page * page, const GDEFCORE_ViewDef * def, const char * body,
+    size_t body_len) {
+  size_t i;
+  if (page_str(page, "<fieldset><legend>Preview</legend><p>A preview runs the view as it is "
+                     "saved, not what is typed in this form and not yet saved.</p>") != 0) {
+    return -1;
+  }
+  for (i = 0; def != NULL && i < def->arg_count; i++) {
+    const GDEFCORE_ViewDef_Arg * a = &def->args[i];
+    char key[VIEWS_NAME_MAX + 4];
+    char sample[VIEWS_VALUE_MAX + 1];
+    int ignore = 0;
+    if (a->source != GDEFCORE_VIEW_SOURCE_URL && a->source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
+      continue;
+    }
+    snprintf(key, sizeof key, "p_%.*s", (int)a->name_len, a->name);
+    body_text(body, body_len, key, sample, sizeof sample, &ignore);
+    if (page_str(page, "<p><label>Example for ") != 0 ||
+        page_esc(page, a->name, a->name_len) != 0 ||
+        page_str(page, " <input type=\"text\"") != 0 || attr(page, "name", key) != 0 ||
+        attr(page, "value", sample) != 0 || page_str(page, "></label></p>") != 0) {
+      return -1;
+    }
+  }
+  return page_str(page, "<p><button type=\"submit\" name=\"do\" value=\"preview\">Preview"
+                        "</button></p></fieldset>") != 0
+             ? -1
+             : 0;
+}
+
+/* The answer to a post that is not saved and must not be sent again: @p why,
+ * a link to the form of the view @p back (the list when empty), and what was
+ * typed, to be copied from. It is drawn in no form, so no button on the page
+ * posts it, and no token is with it. */
+static int unsaved_page(struct Ctx * c, struct ViewForm * d, const char * back,
+    const char * why, struct GDEFWEB_Admin_Reply * out) {
+  struct Page page;
+  memset(&page, 0, sizeof page);
+  page.alloc = c->alloc;
+  gdefweb_viewform_without_buttons(d);
+  if (page_begin(&page, "Not saved") != 0 ||
+      page_str(&page, "<h1>Not saved</h1><p class=\"notice\" role=\"alert\">") != 0 ||
+      page_esc(&page, why, strlen(why)) != 0 ||
+      page_str(&page, "</p><p><a href=\"" VIEWS_BASE) != 0 ||
+      (back[0] != '\0' &&
+          (page_str(&page, "/") != 0 || page_esc(&page, back, strlen(back)) != 0)) ||
+      page_str(&page, "\">") != 0 ||
+      page_str(&page, back[0] != '\0' ? "Open the form again" : "The list of views") != 0 ||
+      page_str(&page, "</a></p><p>What was typed is below, to copy from. It cannot be saved "
+                      "from this page.</p><div>") != 0 ||
+      gdefweb_viewform_draw(&page, d, NULL) != 0 || page_str(&page, "</div>") != 0) {
+    page_free(&page);
+    return -1;
+  }
+  return take_page(&page, out);
+}
+
 /* The form of a view: new when @p entity is empty, else @p def is what is
  * stored under @p stored_name. @p d is what the form shows, or NULL for what is
  * stored. @p token is the posted one to carry on, or NULL to sign a new one.
  * @p reason is a refusal; with @p lines, what a save that turns checks off must
- * be shown, which the form posts back; with @p with_preview the posted preview
- * values are in @p body. */
+ * be shown, which the form posts back. @p body is what was posted, or NULL, for
+ * the example values of a preview; with @p with_preview the saved view is run
+ * with them. */
 static int form_page(struct Ctx * c, const struct ViewForm * d, const char * entity,
     const char * stored_name, const GDEFCORE_ViewDef * def, const char * token,
     const char * reason, const char * notice, const char * lines, int with_preview,
@@ -519,7 +583,6 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
   char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
   const char * target = entity[0] != '\0' ? entity : principal;
   int editable = 1;
-  size_t i;
   memset(&page, 0, sizeof page);
   page.alloc = c->alloc;
   if (!principal_id(c, principal)) {
@@ -571,6 +634,7 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
         (lines != NULL && confirm_block(&page, lines) != 0) ||
         page_str(&page, SAVE_BUTTON) != 0 ||
         gdefweb_viewform_draw(&page, d, entity[0] != '\0' ? stored_name : NULL) != 0 ||
+        (entity[0] != '\0' && preview_inputs(&page, def, body, body_len) != 0) ||
         page_str(&page, SAVE_BUTTON "</form>") != 0) {
       goto fail;
     }
@@ -587,31 +651,13 @@ static int form_page(struct Ctx * c, const struct ViewForm * d, const char * ent
         page_str(&page, "\">The public page of this view</a></p>") != 0) {
       goto fail;
     }
-    /* A preview: the saved view, with example values for what it asks. */
-    if (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
-        page_esc(&page, stored_name, strlen(stored_name)) != 0 || page_str(&page, "\">") != 0 ||
-        hidden_token(c, &page, "view-preview", target) != 0) {
-      goto fail;
-    }
-    for (i = 0; def != NULL && i < def->arg_count; i++) {
-      const GDEFCORE_ViewDef_Arg * a = &def->args[i];
-      char key[VIEWS_NAME_MAX + 4];
-      char sample[VIEWS_VALUE_MAX + 1];
-      int ignore = 0;
-      if (a->source != GDEFCORE_VIEW_SOURCE_URL && a->source != GDEFCORE_VIEW_SOURCE_EXPOSED) {
-        continue;
-      }
-      snprintf(key, sizeof key, "p_%.*s", (int)a->name_len, a->name);
-      body_text(with_preview ? body : "", with_preview ? body_len : 0, key, sample,
-          sizeof sample, &ignore);
-      if (page_str(&page, "<p><label>Example for ") != 0 ||
-          page_esc(&page, a->name, a->name_len) != 0 ||
-          page_str(&page, " <input type=\"text\"") != 0 || attr(&page, "name", key) != 0 ||
-          attr(&page, "value", sample) != 0 || page_str(&page, "></label></p>") != 0) {
-        goto fail;
-      }
-    }
-    if (page_str(&page, "<p><button type=\"submit\" name=\"do\" value=\"preview\">Preview</button></p></form>") != 0) {
+    /* A view shown read-only has no form of its own to preview from. */
+    if (!editable &&
+        (page_str(&page, "<form method=\"post\" action=\"" VIEWS_BASE "/") != 0 ||
+            page_esc(&page, stored_name, strlen(stored_name)) != 0 ||
+            page_str(&page, "\">") != 0 || hidden_token(c, &page, "view-save", target) != 0 ||
+            preview_inputs(&page, def, body, body_len) != 0 ||
+            page_str(&page, "</form>") != 0)) {
       goto fail;
     }
     if (with_preview && def != NULL && preview_section(c, &page, entity, def, body, body_len) != 0) {
@@ -677,21 +723,27 @@ fail:
 
 /* ---- writes ------------------------------------------------------------------- */
 
-static int apply_changeset(struct Ctx * c, GDEFCORE_Changeset * cs, char * why, size_t why_cap) {
+/* Apply @p cs: 0, 1 with the core's words in @p why, or -1. With @p confirm, the
+ * lines an editor was shown and sent back, those are what is confirmed, so the
+ * core refuses a change that has become another one since. */
+static int apply_changeset(struct Ctx * c, GDEFCORE_Changeset * cs, const char * confirm,
+    size_t confirm_n, char * why, size_t why_cap) {
   int risk = 0;
-  GDEFCORE_Result r = gdefcore_changeset_rate(cs, &risk);
-  if (r == GDEFCORE_OK) {
-    if (risk == GDEFCORE_RISK_HIGH) {
-      /* The core's own text: a save that has lines to be read was shown them
-       * before it came here (store()). */
-      char * confirm = NULL;
+  GDEFCORE_Result r = GDEFCORE_OK;
+  if (confirm != NULL) {
+    r = gdefcore_changeset_apply(cs, confirm, confirm_n);
+  } else {
+    r = gdefcore_changeset_rate(cs, &risk);
+    if (r == GDEFCORE_OK && risk == GDEFCORE_RISK_HIGH) {
+      /* The core's own text: nothing of it is for a person to read first. */
+      char * own = NULL;
       size_t n = 0;
-      r = gdefcore_changeset_confirmation(cs, &confirm, &n);
+      r = gdefcore_changeset_confirmation(cs, &own, &n);
       if (r == GDEFCORE_OK) {
-        r = gdefcore_changeset_apply(cs, confirm, n);
-        gdefcore_text_free(c->catalog, confirm);
+        r = gdefcore_changeset_apply(cs, own, n);
+        gdefcore_text_free(c->catalog, own);
       }
-    } else {
+    } else if (r == GDEFCORE_OK) {
       r = gdefcore_changeset_apply(cs, NULL, 0);
     }
   }
@@ -755,7 +807,7 @@ static int store(struct Ctx * c, const char * old_name, const GDEFCORE_ViewDef *
       const int named = strlen(typed) == def->name_len &&
                         memcmp(typed, def->name, def->name_len) == 0;
       if (same_lines && named) {
-        rc = apply_changeset(c, cs, why, why_cap);
+        rc = apply_changeset(c, cs, lines, n, why, why_cap);
         gdefcore_text_free(c->catalog, lines);
       } else {
         *out_notice =
@@ -769,7 +821,7 @@ static int store(struct Ctx * c, const char * old_name, const GDEFCORE_ViewDef *
       }
     }
   } else if (r == GDEFCORE_OK) {
-    rc = apply_changeset(c, cs, why, why_cap);
+    rc = apply_changeset(c, cs, NULL, 0, why, why_cap);
   } else {
     size_t n = 0;
     const char * text = gdefcore_changeset_refusal(cs, &n);
@@ -782,7 +834,39 @@ static int store(struct Ctx * c, const char * old_name, const GDEFCORE_ViewDef *
   return rc;
 }
 
-/* A post of the view's form: Save, or a row button named by @p action. */
+static const char kOutOfDate[] =
+    "Not saved: the form was out of date. Nothing was changed. Compare with the stored view "
+    "before saving.";
+static const char kGone[] =
+    "Not saved: this view was renamed or deleted while you were editing. Nothing was saved.";
+
+/* A post of the form of a view whose name no view has now. What was typed is
+ * given back to one whose token says they were editing a view; anyone else is
+ * answered as for a page that is not there. */
+static int gone_post(struct Ctx * c, const char * action, const char * body, size_t body_len,
+    struct GDEFWEB_Admin_Reply * out) {
+  struct ViewForm * d;
+  char target[GDEFCORE_PUBLIC_ID_LEN + 1];
+  char principal[GDEFCORE_PUBLIC_ID_LEN + 1];
+  const char * refused = NULL;
+  const char * unsavable = NULL;
+  int result = -1;
+  if (!principal_id(c, principal) ||
+      !token_for(c, body, body_len, "view-save", target, NULL, NULL) ||
+      strncmp(target, principal, GDEFCORE_PUBLIC_ID_LEN) == 0) {
+    return unknown_admin("POST", out);
+  }
+  d = gdefweb_viewform_create(c->alloc);
+  if (d != NULL &&
+      gdefweb_viewform_from_body(d, body, body_len, action, &refused, &unsavable) == 0) {
+    result = refused != NULL ? unknown_admin("POST", out) : unsaved_page(c, d, "", kGone, out);
+  }
+  gdefweb_viewform_destroy(d);
+  return result;
+}
+
+/* A post of the view's form: Save, Preview, or a row button named by
+ * @p action. */
 static int form_post(struct Ctx * c, const char * entity, const char * route_name,
     const char * action, const char * body, size_t body_len,
     struct GDEFWEB_Admin_Reply * out) {
@@ -800,6 +884,7 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
   const char * unsavable = NULL;
   char * lines = NULL;
   const int save = strcmp(action, "save") == 0;
+  const int preview = strcmp(action, "preview") == 0;
   uint64_t base = 0;
   int editable = 1;
   int renamed = 0;
@@ -820,41 +905,43 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
       goto done;
     }
   }
-  if (!editable) {
+  /* The token before any row is read. */
+  valid = token_for(c, body, body_len, "view-save", target, &base, &token);
+  d = gdefweb_viewform_create(c->alloc);
+  if (d == NULL || gdefweb_viewform_from_body(d, body, body_len, action, &refused,
+                       &unsavable) != 0) {
+    goto done;
+  }
+  if (refused != NULL) {
+    result = refused_page(c, entity[0] != '\0' ? route_name : VIEWS_NEW, refused, out);
+    goto done;
+  }
+  if (gdefweb_viewform_bind(d, c->catalog, 0) != 0) {
+    goto done;
+  }
+  if (!valid ||
+      strncmp(target, entity[0] != '\0' ? entity : principal, GDEFCORE_PUBLIC_ID_LEN) != 0) {
+    /* A good token for another view: the one it was signed for is not under
+     * this name any more. */
+    result = valid && entity[0] != '\0'
+                 ? unsaved_page(c, d, "", kGone, out)
+                 : unsaved_page(c, d, entity[0] != '\0' ? route_name : VIEWS_NEW, kOutOfDate, out);
+    goto done;
+  }
+  if (!save) {
+    /* A row button draws the form again, and Preview the saved view: neither
+     * stores anything. */
+  } else if (!editable) {
     notice = "Not saved: this view is read-only here. Nothing was changed.";
+  } else if (entity[0] != '\0' && !base_matches(c->catalog, entity, base)) {
+    notice = "Not saved: this was changed while you were editing. Nothing was changed.";
+  } else if (entity[0] == '\0' && view_entity(c, gdefweb_viewform_name(d), own)) {
+    reason = "a view of that name exists already; open it to change it";
   } else {
-    /* The token before any row is read. */
-    valid = token_for(c, body, body_len, "view-save", target, &base, &token) &&
-            strncmp(target, entity[0] != '\0' ? entity : principal, GDEFCORE_PUBLIC_ID_LEN) == 0;
-    d = gdefweb_viewform_create(c->alloc);
-    if (d == NULL || gdefweb_viewform_from_body(d, body, body_len, action, &refused,
-                         &unsavable) != 0) {
-      goto done;
-    }
-    if (refused != NULL) {
-      result = refused_page(c, entity[0] != '\0' ? route_name : VIEWS_NEW, refused, out);
-      goto done;
-    }
-    if (gdefweb_viewform_bind(d, c->catalog, 0) != 0) {
-      goto done;
-    }
-    if (!valid) {
-      notice = save ? "Not saved: the form was out of date. Nothing was changed. Compare "
-                      "with the stored view before saving."
-                    : "The form was out of date. Nothing was changed. Compare with the stored "
-                      "view before saving.";
-    } else if (!save) {
-      /* A row button draws the form again and stores nothing. */
-    } else if (entity[0] != '\0' && !base_matches(c->catalog, entity, base)) {
-      notice = "Not saved: this was changed while you were editing. Nothing was changed.";
-    } else if (entity[0] == '\0' && view_entity(c, gdefweb_viewform_name(d), own)) {
-      reason = "a view of that name exists already; open it to change it";
-    } else {
-      reason = unsavable;
-      renamed = entity[0] != '\0' && strcmp(gdefweb_viewform_name(d), route_name) != 0;
-      if (reason == NULL && renamed && strcmp(gdefweb_viewform_old_name(d), route_name) != 0) {
-        reason = "to rename the view, type its present name in the box for that";
-      }
+    reason = unsavable;
+    renamed = entity[0] != '\0' && strcmp(gdefweb_viewform_name(d), route_name) != 0;
+    if (reason == NULL && renamed && strcmp(gdefweb_viewform_old_name(d), route_name) != 0) {
+      reason = "to rename the view, type its present name in the box for that";
     }
   }
   if (save && reason == NULL && notice == NULL) {
@@ -875,7 +962,7 @@ static int form_post(struct Ctx * c, const char * entity, const char * route_nam
       goto done;
     }
     result = form_page(c, d, entity, route_name, stored, valid ? token : NULL, reason, notice,
-        lines, 0, NULL, 0, out);
+        lines, preview, body, body_len, out);
     goto done;
   }
   say(c->catalog, c->request, GDEFCORE_MESSAGE_STATUS, "Saved.");
@@ -926,7 +1013,7 @@ static int delete_post(struct Ctx * c, const char * entity, const char * name,
   }
   gdefcore_changeset_set_request(cs, c->request);
   rc = gdefcore_viewdef_delete(cs, name, strlen(name)) == GDEFCORE_OK
-           ? apply_changeset(c, cs, why, sizeof why)
+           ? apply_changeset(c, cs, NULL, 0, why, sizeof why)
            : 1;
   gdefcore_changeset_destroy(cs);
   if (rc < 0) {
@@ -935,19 +1022,6 @@ static int delete_post(struct Ctx * c, const char * entity, const char * name,
   say(c->catalog, c->request, rc == 0 ? GDEFCORE_MESSAGE_STATUS : GDEFCORE_MESSAGE_ERROR,
       rc == 0 ? "Deleted." : "Not deleted.");
   return redirect_to(out, VIEWS_BASE);
-}
-
-static int preview_post(struct Ctx * c, const char * entity, const char * name,
-    const GDEFCORE_ViewDef * def, const char * body, size_t body_len,
-    struct GDEFWEB_Admin_Reply * out) {
-  char target[GDEFCORE_PUBLIC_ID_LEN + 1];
-  uint64_t base = 0;
-  if (!token_for(c, body, body_len, "view-preview", target, &base, NULL) ||
-      strncmp(target, entity, GDEFCORE_PUBLIC_ID_LEN) != 0) {
-    return form_page(c, NULL, entity, name, def, NULL, NULL,
-        "Not shown: the form was out of date.", NULL, 0, NULL, 0, out);
-  }
-  return form_page(c, NULL, entity, name, def, NULL, NULL, NULL, NULL, 1, body, body_len, out);
 }
 
 /* ---- dispatch ----------------------------------------------------------------- */
@@ -996,9 +1070,6 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
     int unfit = 0;
     int posted_form;
     int rc;
-    if (!is_new && !view_entity(&c, name, entity)) {
-      return unknown_admin(method, out);
-    }
     action[0] = '\0';
     if (!is_get) {
       if (strcmp(method, "POST") != 0) {
@@ -1006,7 +1077,13 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
       }
       body_text(body, body_len, "do", action, sizeof action, &unfit);
     }
-    posted_form = !unfit && (strcmp(action, "save") == 0 || gdefweb_viewform_row_action(action));
+    posted_form = !unfit && (strcmp(action, "save") == 0 || gdefweb_viewform_row_action(action) ||
+                                (!is_new && strcmp(action, "preview") == 0));
+    if (!is_new && !view_entity(&c, name, entity)) {
+      /* Renamed or deleted since its form was drawn? */
+      return posted_form ? gone_post(&c, action, body, body_len, out)
+                         : unknown_admin(method, out);
+    }
     if (is_new) {
       if (is_get) {
         return form_page(&c, NULL, "", "", NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, out);
@@ -1017,7 +1094,7 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
     if (posted_form) {
       return form_post(&c, entity, name, action, body, body_len, out);
     }
-    if (!is_get && strcmp(action, "delete") != 0 && strcmp(action, "preview") != 0) {
+    if (!is_get && strcmp(action, "delete") != 0) {
       return unknown_admin(method, out);
     }
     if (gdefcore_viewdef_get(catalog, name, strlen(name), &def) != GDEFCORE_OK) {
@@ -1025,10 +1102,8 @@ int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * cata
     }
     if (is_get) {
       rc = form_page(&c, NULL, entity, name, def, NULL, NULL, NULL, NULL, 0, NULL, 0, out);
-    } else if (strcmp(action, "delete") == 0) {
-      rc = delete_post(&c, entity, name, def, body, body_len, out);
     } else {
-      rc = preview_post(&c, entity, name, def, body, body_len, out);
+      rc = delete_post(&c, entity, name, def, body, body_len, out);
     }
     gdefcore_viewdef_def_free(def);
     return rc;

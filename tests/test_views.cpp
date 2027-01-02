@@ -2570,8 +2570,13 @@ TEST_F(ViewsAdmin, ATrimmedAndCappedListShowsWhatItsSettingsSay) {
   EXPECT_TRUE(Has(Get("/admin/views/noted", ada_).body, "name=\"list0_cap\" value=\"\""));
   EXPECT_TRUE(Has(Get("/v/noted", ada_).body, "note-a"));
   const Reply last = Get("/admin/views/noted", ada_);
-  ASSERT_EQ(303, Press(last.body, "save", ada_, {{"list0_path", ""}, {"list0_key0_path", ""},
-                     {"list0_trim", ""}}).status);
+  /* A ticked box is a setting, so the row is not an empty one with it. */
+  const Fields emptied = {{"list0_path", ""}, {"list0_key0_path", ""}, {"list0_trim", ""}};
+  const Reply ticked = Press(last.body, "save", ada_, emptied);
+  EXPECT_TRUE(Has(ticked.body, "a list row has settings and no path")) << ticked.body;
+  Fields cleared = emptied;
+  cleared.push_back({"list0_key0_desc", ""});
+  ASSERT_EQ(303, Press(last.body, "save", ada_, cleared).status);
   EXPECT_TRUE(Has(Get("/v/noted", ada_).body, "note-x"));
 }
 
@@ -2611,22 +2616,165 @@ TEST_F(ViewsAdmin, ARowButtonSavesNothingAndKeepsTheBaseRevision) {
   EXPECT_TRUE(Has(again.body, "changed while you were editing")) << again.body;
   EXPECT_EQ(theirs, Stored("recipes"));
 
-  /* A token that does not check is answered with a new one, and the page says so. */
-  for (const char * button : {"save", "add-col"}) {
-    Submitted form = Submit(edit.body, button);
-    ASSERT_TRUE(form.found);
-    for (auto & one : form.pairs) {
-      if (one.first == "token") {
-        one.second = "AAAA";
+  /* A token that does not check is not answered with a good one around what it
+   * posted: what was typed is shown in no form, and the page says so. */
+  for (const char * path : {"/admin/views/recipes", "/admin/views/+new"}) {
+    for (const char * button : {"save", "add-col", "preview"}) {
+      if (std::string(path) == "/admin/views/+new" && std::string(button) == "preview") {
+        continue;
       }
+      Submitted form = Submit(added.body, button);
+      ASSERT_TRUE(form.found) << button;
+      for (auto & one : form.pairs) {
+        if (one.first == "token") {
+          one.second = "AAAA";
+        }
+      }
+      const Reply bad = PostRaw(path, ada_, Body(form.pairs));
+      EXPECT_EQ(200, bad.status) << button << bad.raw;
+      EXPECT_TRUE(Has(bad.body, "out of date")) << button << bad.body;
+      EXPECT_TRUE(Has(bad.body, "Compare with the stored view")) << button;
+      EXPECT_TRUE(Has(bad.body, "name=\"col0_label\" value=\"Typed\"")) << button << bad.body;
+      const std::string signed_again = "name=\"token\" value=\"" + token;
+      EXPECT_FALSE(Has(bad.body, signed_again.c_str())) << button;
+      EXPECT_FALSE(Has(bad.body, "name=\"do\"")) << "a redraw that can be saved: " << bad.body;
+      EXPECT_EQ(theirs, Stored("recipes")) << button;
     }
-    const Reply bad = PostRaw("/admin/views/recipes", ada_, Body(form.pairs));
-    EXPECT_TRUE(Has(bad.body, "out of date")) << button << bad.body;
-    EXPECT_TRUE(Has(bad.body, "Compare with the stored view")) << button;
-    EXPECT_NE("AAAA", TokenOf(bad.body, "save")) << button;
-    EXPECT_FALSE(TokenOf(bad.body, "save").empty()) << button;
-    EXPECT_EQ(theirs, Stored("recipes")) << button;
   }
+}
+
+/* A form whose view another editor has renamed, or renamed and replaced, keeps
+ * what was typed and saves nothing. */
+TEST_F(ViewsAdmin, AFormOfARenamedViewKeepsWhatWasTypedAndSavesNothing) {
+  Open();
+  ASSERT_EQ(303, SaveNew(ada_, Recipes()).status);
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  ASSERT_EQ(303,
+      Press(edit.body, "save", ada_, {{"name", "dishes"}, {"old_name", "recipes"}}).status);
+  const std::string theirs = Stored("dishes");
+  for (int reused = 0; reused < 2; reused++) {
+    if (reused) {
+      ASSERT_EQ(303, SaveNew(ada_, Of("recipes", {{"col0_field", "course"}})).status);
+    }
+    const std::string other = reused ? Stored("recipes") : std::string();
+    for (const char * button : {"save", "add-col", "preview"}) {
+      const Reply gone = Press(edit.body, button, ada_, {{"col0_label", "Typed"}});
+      EXPECT_EQ(200, gone.status) << button << reused << gone.raw;
+      EXPECT_TRUE(Has(gone.body, "renamed or deleted")) << button << reused << gone.body;
+      EXPECT_TRUE(Has(gone.body, "Nothing was saved")) << button << reused;
+      EXPECT_TRUE(Has(gone.body, "name=\"col0_label\" value=\"Typed\"")) << button << gone.body;
+      EXPECT_FALSE(Has(gone.body, "name=\"do\"")) << button << gone.body;
+    }
+    EXPECT_EQ(theirs, Stored("dishes"));
+    if (reused) {
+      EXPECT_EQ(other, Stored("recipes"));
+    } else {
+      EXPECT_TRUE(ViewId("recipes").empty());
+    }
+  }
+  /* A post with no good token is told nothing of a view that is not there. */
+  const Reply never = PostRaw("/admin/views/gone", ada_, "token=AAAA&do=delete");
+  const Reply unsigned_ = PostRaw("/admin/views/gone", ada_, "token=AAAA&do=save");
+  EXPECT_EQ(never.status, unsigned_.status) << unsigned_.body;
+  EXPECT_EQ(never.body, unsigned_.body);
+}
+
+/* Preview is a button of the view's form: what is typed stays, and the saved
+ * view is what runs. */
+TEST_F(ViewsAdmin, APreviewKeepsWhatIsTypedAndRunsTheSavedView) {
+  Open();
+  Recipe("Soup");
+  ASSERT_EQ(303, SaveNew(ada_, Recipes()).status);
+  const std::string stored = Stored("recipes");
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  const std::string token = TokenOf(edit.body, "save");
+  const Reply shown =
+      Press(edit.body, "preview", ada_, {{"col0_label", "Unsaved"}, {"limit", "7"}});
+  ASSERT_EQ(200, shown.status) << shown.raw;
+  EXPECT_TRUE(Has(shown.body, "<iframe")) << shown.body;
+  EXPECT_TRUE(Has(shown.body, "not what is typed")) << shown.body;
+  EXPECT_TRUE(Has(shown.body, "name=\"col0_label\" value=\"Unsaved\"")) << shown.body;
+  EXPECT_TRUE(Has(shown.body, "name=\"limit\" value=\"7\"")) << shown.body;
+  EXPECT_EQ(token, TokenOf(shown.body, "save")) << "the revision it was opened at";
+  EXPECT_EQ(stored, Stored("recipes"));
+  ASSERT_EQ(303, Press(shown.body, "save", ada_).status);
+  EXPECT_TRUE(Has(Get("/admin/views/recipes", ada_).body, "value=\"Unsaved\""));
+}
+
+/* A ticked box or another setting on a row with no path or name is a reason to
+ * refuse the save, not a row to drop. */
+TEST_F(ViewsAdmin, ASettingOnARowWithNoPathOrNameIsRefused) {
+  Open();
+  const Reply form = Get("/admin/views/+new", ada_);
+  const std::string token = "token=" + TokenOf(form.body, "save") + "&do=save&name=recipes";
+  const std::pair<const char *, const char *> bad[] = {
+      {"&rule0_unchecked=1", "a path rule row has a box ticked and no path"},
+      {"&rule1_unpublished=1", "a path rule row has a box ticked and no path"},
+      {"&filter1_optional=1", "neither a condition nor a name"},
+      {"&list0_optional=1", "a list row has settings and no path"},
+      {"&list0_path=tags&list0_key0_desc=1", "marked descending and has no path"},
+      {"&sort0_key0_desc=1", "a sort key is marked descending and has no path"},
+      {"&sort0_name=default&sort0_label=D&sort0_key0_path=title&sort0_key1_desc=1",
+          "a sort key is marked descending and has no path"},
+      {"&arg0_source=principal", "Not saved: "},
+  };
+  for (const auto & one : bad) {
+    const Reply r = PostRaw("/admin/views/+new", ada_,
+        token + Form(std::string("&col0_field=title") + one.first));
+    EXPECT_EQ(200, r.status) << one.first;
+    EXPECT_TRUE(Has(r.body, "Not saved: ")) << one.first << r.body;
+    EXPECT_TRUE(Has(r.body, one.second)) << one.first << r.body;
+    EXPECT_TRUE(ViewId("recipes").empty()) << one.first;
+  }
+  /* CONTROL: the rows as they are drawn empty are no setting. */
+  ASSERT_EQ(303, PostRaw("/admin/views/+new", ada_,
+                     token + Form("&col0_field=title&arg0_source=url&sort0_key0_path="))
+                     .status);
+}
+
+/* A name taken out in a rename is said to be needed. */
+TEST_F(ViewsAdmin, ARenameToNoNameSaysWhy) {
+  Open();
+  ASSERT_EQ(303, SaveNew(ada_, Recipes()).status);
+  const Reply edit = Get("/admin/views/recipes", ada_);
+  const Reply no = Press(edit.body, "save", ada_, {{"name", ""}, {"old_name", "recipes"}});
+  EXPECT_EQ(200, no.status) << no.raw;
+  EXPECT_TRUE(Has(no.body, "a view needs a name.")) << no.body;
+}
+
+/* Only one who may open these pages is given room for a view: anyone else's
+ * post is held to a form's size. */
+TEST_F(ViewsAdmin, APostOfAStrangersSizeIsHeldToAForms) {
+  Open();
+  const std::string eve = Person("eve", true);
+  const std::string bob = Person("bob", false);
+  const std::string body = "token=x&do=save&name=" + std::string(66u * 1024u, 'a');
+  EXPECT_EQ(200, PostRaw("/admin/views/+new", ada_, body).status);
+  EXPECT_EQ(200, PostRaw("/admin/views/+new", eve, body).status);
+  EXPECT_EQ(400, PostRaw("/admin/views/+new", bob, body).status) << "no permission";
+  EXPECT_EQ(400, PostRaw("/admin/views/+new", "", body).status) << "no session";
+}
+
+/* The preview of checks off is judged on the view previewed: a grant of it on
+ * one view is none on another. */
+TEST_F(ViewsAdmin, APreviewPermissionIsJudgedOnTheViewItself) {
+  Open();
+  Recipe("Soup", "main");
+  const std::string eve = Person("eve", true);
+  Def all;
+  all.unchecked = 1;
+  Save("one", all);
+  Save("two", all);
+  GDEFCORE_Catalog * catalog = Catalog();
+  const std::string when = "(= field.name \"one\")";
+  ASSERT_EQ(GDEFCORE_OK,
+      gdefcore_access_grant_when(catalog, "role-eve", 8, GDEFCORE_VIEW_UNCHECKED_LABEL,
+          strlen(GDEFCORE_VIEW_UNCHECKED_LABEL), when.data(), when.size(), "core.role", 9));
+  gdefcore_catalog_destroy(catalog);
+  EXPECT_TRUE(Has(Preview("one", eve).body, "<iframe")) << Preview("one", eve).body;
+  const Reply no = Preview("two", eve);
+  EXPECT_TRUE(Has(no.body, "a preview of it takes the permission")) << no.body;
+  EXPECT_FALSE(Has(no.body, "<iframe")) << no.body;
 }
 
 /* A changed name, with the present one typed, renames the stored view: the
@@ -3257,6 +3405,96 @@ TEST_F(ViewsAdmin, TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith) {
   EXPECT_TRUE(Offered(without, "view-filters").empty()) << "a disabled module's filter: " << without;
   EXPECT_FALSE(Has(without, "{help.")) << "a disabled module's path: " << without;
   EXPECT_TRUE(Has(without, "<code>&lt;site.review:rated&gt;.body</code>")) << without;
+}
+
+/* A personal field is shown and compared for equality only, and is no sort
+ * key. */
+TEST_F(ViewsAdmin, TheHelpKeepsAPersonalFieldToWhatItMayDo) {
+  Kitchen();
+  ASSERT_FALSE(HasFatalFailure());
+  GDEFCORE_Catalog * catalog = Catalog();
+  GDEFCORE_Field fields[2] = {Field("title", 0, 0), Field("email", 0, 0)};
+  fields[1].personal = 1;
+  ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, "site.visit", 10,
+                             GDEFCORE_TYPE_CONTENT | GDEFCORE_TYPE_SUBJECTS, fields, 2));
+  gdefcore_catalog_destroy(catalog);
+  const std::string page = Help("site.visit");
+  const std::vector<std::string> paths = Offered(page, "view-paths");
+  const std::vector<std::string> sorts = Offered(page, "view-sorts");
+  auto in = [](const std::vector<std::string> & all, const char * one) {
+    return std::find(all.begin(), all.end(), one) != all.end();
+  };
+  EXPECT_TRUE(in(paths, "email")) << page;
+  EXPECT_TRUE(in(sorts, "title")) << "CONTROL: " << page;
+  EXPECT_FALSE(in(sorts, "email")) << "a personal sort key: " << page;
+  EXPECT_TRUE(Has(page, "<tr><td>email</td><td>= != in</td></tr>")) << page;
+}
+
+/* A reference to more than one type offers the fields its types agree on, and
+ * a reference to a closed type is not followed. */
+TEST_F(ViewsAdmin, TheHelpOffersWhatTheTargetsOfAReferenceAgreeOn) {
+  Kitchen();
+  ASSERT_FALSE(HasFatalFailure());
+  static const char * const two[] = {"site.chef", "site.critic"};
+  static const size_t two_len[] = {9, 11};
+  static const char * const shut[] = {"core.account_epoch"};
+  static const size_t shut_len[] = {18};
+  GDEFCORE_Field stars = Field("stars", 0, 0);
+  stars.type = GDEFSTOR_FIELD_INTEGER;
+  GDEFCORE_Field name = Field("name", 0, 0);
+  name.type = GDEFSTOR_FIELD_INTEGER;
+  Define("site.critic", {name, stars});
+  GDEFCORE_Field pick = Reference("pick", two, two_len);
+  pick.target_count = 2;
+  Define("site.choice", {pick, Reference("epoch", shut, shut_len)});
+  const std::string page = Help("site.choice");
+  const std::vector<std::string> paths = Offered(page, "view-paths");
+  auto in = [&paths](const char * one) {
+    return std::find(paths.begin(), paths.end(), one) != paths.end();
+  };
+  EXPECT_TRUE(in("pick.stars")) << "CONTROL: " << page;
+  EXPECT_FALSE(in("pick.name")) << "text on one target, a number on the other: " << page;
+  EXPECT_TRUE(in("epoch")) << page;
+  const std::vector<std::string> records = Offered(page, "view-records");
+  EXPECT_NE(records.end(), std::find(records.begin(), records.end(), "pick")) << "CONTROL: " << page;
+  EXPECT_EQ(records.end(), std::find(records.begin(), records.end(), "epoch"))
+      << "a closed type followed: " << page;
+  for (const std::string & one : paths) {
+    EXPECT_NE(0u, one.rfind("epoch.", 0)) << "a closed type followed: " << one;
+    GDEFCORE_ViewDef d;
+    GDEFCORE_ViewDef_Field field = {sizeof field, one.data(), one.size(), NULL, 0};
+    gdefcore_viewdef_init(&d);
+    d.fields = &field;
+    d.field_count = 1;
+    d.filters = NULL;
+    d.filter_count = 0;
+    EXPECT_EQ("", Why("site.choice", d)) << one;
+  }
+}
+
+/* A step whose own name fits may have an id whose path does not. */
+TEST_F(ViewsAdmin, TheHelpOffersNoPathOverTheCap) {
+  Kitchen();
+  ASSERT_FALSE(HasFatalFailure());
+  const std::string type = "site." + std::string(123, 'a');
+  const std::string group(61, 'g');
+  const std::string ref(61, 'r');
+  static const char * const chef[] = {"site.chef"};
+  static const size_t chef_len[] = {9};
+  GDEFCORE_Field inner = Reference(ref.c_str(), chef, chef_len);
+  GDEFCORE_Field outer = Field(group.c_str(), 0, 0);
+  outer.type = GDEFSTOR_FIELD_GROUP;
+  outer.children = &inner;
+  outer.child_count = 1;
+  Define(type.c_str(), {outer});
+  ASSERT_FALSE(HasFatalFailure());
+  const std::string step = "<" + type + ":" + group + "." + ref + ">";
+  ASSERT_EQ(254u, step.size());
+  const std::string page = Help("site.chef");
+  /* The page writes the step as text. */
+  const std::string written = "&lt;" + type + ":" + group + "." + ref + "&gt;";
+  EXPECT_TRUE(Has(page, written.c_str())) << "CONTROL: the step itself is offered: " << page;
+  EXPECT_FALSE(Has(page, (written + ".@id").c_str())) << "a path over the cap: " << page;
 }
 
 /* Every path, sort key, list, record and filter offered is one the core takes

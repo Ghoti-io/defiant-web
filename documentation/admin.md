@@ -128,12 +128,15 @@ The form holds every member of a view definition:
 Each group draws its rows and one empty row, up to the most the core takes.
 Buttons add a row, remove one and move one up. They are submit buttons: they
 draw the form again and save nothing, and no step on these pages needs
-JavaScript. Enter saves. A row whose text inputs are all empty is dropped; a
-partly filled one is the core's to judge. The rows in a page and a list's cap
+JavaScript. Enter saves. A row with nothing typed or ticked is dropped; a
+partly filled one is the core's to judge. A save is refused, with a reason, when
+a row has a box ticked and no path or name to hang it on. The rows in a page and a list's cap
 are written in digits, and a cap left empty is the site's default. A new view
 starts with a filter that lists published entries only, which can be changed
-or removed. A posted form may hold 4 MiB, and one with a field the form does
-not have, a field twice or a row past its group's most is refused whole.
+or removed. A form posted by someone signed in who may open these pages may
+hold 4 MiB (anyone else's post is held to the size of any form), and one with a
+field the form does not have, a field twice or a row past its group's most is
+refused whole.
 
 A named filter is typed by its name, `module.name`. When the form is drawn
 again, by a button or by a refused save, each parameter of the filter gets a
@@ -158,9 +161,11 @@ typed; the core judges it.
 
 A form carries the revision of the view it was opened at, through every button
 and every refusal. If someone else has saved the view since, it is not saved:
-open the view again. A form whose signature no longer checks is answered with
-a new one and says to compare with the stored view first. A new view cannot
-take the name of one that exists.
+open the view again. A form whose signature no longer checks, and a form of a
+view that someone else has since renamed or deleted, is answered with a page
+that shows what was typed, to copy from, in no form and with no new signature:
+nothing can be saved from it. A new view cannot take the name of one that
+exists.
 
 A view's name can be changed in its form. A changed name is saved only with
 the present one typed in the box beside it. The view stays the one it was, so
@@ -173,7 +178,9 @@ permission `core.view.unchecked`, and a save takes two steps. The first saves
 nothing and shows what the core says the change does, marked high risk. The
 second saves it, when the view's name (the new one, for a rename) is typed and
 the change is still the one that was shown; otherwise the lines are shown
-again. Without the permission the first step is refused.
+again. What is confirmed to the core is the text that was shown, so it refuses a
+change that has become another one since. Without the permission the first step
+is refused.
 
 A view is deleted with its name typed. `/admin/undo` does not take a view
 back.
@@ -186,8 +193,9 @@ it; it can still be previewed and deleted.
 
 ### Preview and the public page
 
-A preview runs the saved view, published or not, as the signed-in editor, so
-it shows that person's rows and no one else's, drawn as a page whatever the
+Preview is a button of the view's form: what is typed stays in the form, and
+the page says that it is not what ran. A preview runs the saved view, published
+or not, as the signed-in editor, so it shows that person's rows and no one else's, drawn as a page whatever the
 view gives. It takes an example value for each argument a visitor or the
 address supplies. A view with checks off shows more than the editor's own
 permissions would, so a preview of it takes `core.view.unchecked` on the view.
