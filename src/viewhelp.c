@@ -497,7 +497,7 @@ static void gather_reverse(struct Help * h) {
  * filter @p filter where given. */
 static int accepted(struct Help * h, const char * path,
     const GDEFCORE_ViewDef_Filter * filter, const GDEFCORE_ViewDef_Arg * args, size_t nargs) {
-  GDEFCORE_ViewDef_Field field = {sizeof field, path, strlen(path), NULL, 0};
+  GDEFCORE_ViewDef_Field field = {sizeof field, path, strlen(path), NULL, 0, NULL, 0, 0};
   GDEFCORE_ViewDef def;
   GDEFCORE_Result rc;
   gdefcore_viewdef_init(&def);

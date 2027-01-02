@@ -938,7 +938,7 @@ class ViewsAdmin : public Edge {
     def.base_len = d.base.size();
     for (const auto & f : d.fields) {
       fields.push_back({sizeof(GDEFCORE_ViewDef_Field), f.first.data(), f.first.size(),
-          f.second.data(), f.second.size()});
+          f.second.data(), f.second.size(), NULL, 0, 0});
     }
     def.fields = fields.data();
     def.field_count = fields.size();
@@ -3462,7 +3462,7 @@ TEST_F(ViewsAdmin, TheHelpOffersWhatTheTargetsOfAReferenceAgreeOn) {
   for (const std::string & one : paths) {
     EXPECT_NE(0u, one.rfind("epoch.", 0)) << "a closed type followed: " << one;
     GDEFCORE_ViewDef d;
-    GDEFCORE_ViewDef_Field field = {sizeof field, one.data(), one.size(), NULL, 0};
+    GDEFCORE_ViewDef_Field field = {sizeof field, one.data(), one.size(), NULL, 0, NULL, 0, 0};
     gdefcore_viewdef_init(&d);
     d.fields = &field;
     d.field_count = 1;
@@ -3523,7 +3523,7 @@ TEST_F(ViewsAdmin, EveryOfferedPathIsAccepted) {
     };
     auto view = [](GDEFCORE_ViewDef * d, GDEFCORE_ViewDef_Field * field, const std::string & path) {
       gdefcore_viewdef_init(d);
-      *field = {sizeof *field, path.data(), path.size(), NULL, 0};
+      *field = {sizeof *field, path.data(), path.size(), NULL, 0, NULL, 0, 0};
       d->fields = field;
       d->field_count = 1;
       d->filters = NULL;

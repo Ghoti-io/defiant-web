@@ -860,7 +860,7 @@ class Copies : public Language {
       Name(catalog, item, "fr", pair[1]);
     }
     ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_declare(catalog));
-    GDEFCORE_ViewDef_Field field = {sizeof field, "name", 4, "Name", 4};
+    GDEFCORE_ViewDef_Field field = {sizeof field, "name", 4, "Name", 4, NULL, 0, 0};
     GDEFCORE_ViewDef_SortKey key = {sizeof key, "name", 4, 0};
     GDEFCORE_ViewDef_Sort sort = {
         sizeof sort, "default", 7, "Default", 7, &key, 1};
