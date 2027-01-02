@@ -43,7 +43,7 @@ they hold the permission of but is not shown the menu.
 Every action is a signed form that answers with a 303, and none needs
 JavaScript.
 
-## Content, files and views
+## Content and files
 
 `/admin/content` lists the kinds of content a person may manage, and the pages
 under it list, edit and delete the entries of one. The forms are made from the
@@ -97,35 +97,43 @@ who may have it. Uploads are off until the host calls `gdefweb_uploads_bind()`
 ([`uploads.h`](../include/ghoti.io/defiant-web/uploads.h)), and the `defiant`
 program does not call it.
 
-`/admin/views` edits views, which are stored lists of content (the core's
-view definitions), and `/v/<name>` serves one. Writing one takes the
-permission `Edit views`.
+## Views
 
-The form takes a type, columns (a field path and a heading), the settings of
-the lists those paths go through (the list's path, the most items shown, up to
-four keys for its items' order, a condition on an item and whether that is
-dropped without a value), filters (a condition or a module's named filter, and
-whether it is dropped when an argument it uses has no value), the sorts a
-visitor is offered (a name, a label and up to four keys, each ascending or
-descending), arguments, whether a run gives a page, CSV or JSON,
-the name of a template and the number of rows in a page. Who sees what is said
-there too: access checks off for the whole view, a permission needed to run it,
-path rules (a path, checks off, records need not be published) and the actions
-a run answers for each row. Each group draws its
-rows and one empty row; buttons add a row, remove one and move one up, with no
-script, and draw the form again without saving. Enter saves. A row whose text
-inputs are all empty is dropped, and every group holds as many rows as the core
-takes. A new view starts with the filter that lists published entries only,
-which can be removed.
+`/admin/views` edits views: stored lists of content, which are the core's view
+definitions (defiant-core, `documentation/views.md`). `/v/<name>` serves one.
+Writing one takes the permission `core.view.edit` (Edit views); to anyone
+without it the pages do not exist. The editor only builds a definition; every
+check on one is the core's, and a refusal is shown in the core's words with
+what was typed kept. `/admin/views` lists the stored views, and
+`/admin/views/+new` is the form of a new one. No view's name has a `+`, so no
+name is reserved.
 
-Beside the form is what can be written for the type in it: its fields and the
-operators each takes, the record facts, `@value`, the paths through a reference,
-the reverse steps into the type, the named paths and named filters of the enabled
-modules, and the lists. The inputs for a type, a template, a column, a sort key,
-a list, a path rule and a named filter offer the same to choose from. "Show
-paths" draws them for a type just typed. Closed types and fields, an account's
-`password` and `epoch_id` among them, and fields an access callback governs are
-not listed. What is not listed may still be typed; the core judges it.
+### The form
+
+The form holds every member of a view definition:
+
+| Group | What a row, or the input, says |
+| --- | --- |
+| Name and type | 1 to 64 of `a-z`, `0-9`, `-` and `_`; the type listed |
+| Columns | a field path and a heading; 64 |
+| Lists | the list's path, the most items shown, up to four keys for the items' order, a condition on an item and whether that is dropped without a value; 32 |
+| Filters | a condition, or a module's named filter with its bindings, and whether it is dropped when an argument it uses has no value; 16 |
+| Sorts | a name, a label and up to four keys, each ascending or descending; 8 |
+| Arguments | a name, where the value comes from and a value or default; 16 |
+| Output | a page, a CSV file or a JSON file; the template's name; the rows in a page |
+| Who sees what | access checks off for the whole view; a permission needed to run it |
+| Path rules | a path, checks off, records need not be published; 32 |
+| Actions | an action a run answers for each row; 8 |
+
+Each group draws its rows and one empty row, up to the most the core takes.
+Buttons add a row, remove one and move one up. They are submit buttons: they
+draw the form again and save nothing, and no step on these pages needs
+JavaScript. Enter saves. A row whose text inputs are all empty is dropped; a
+partly filled one is the core's to judge. The rows in a page and a list's cap
+are written in digits, and a cap left empty is the site's default. A new view
+starts with a filter that lists published entries only, which can be changed
+or removed. A posted form may hold 4 MiB, and one with a field the form does
+not have, a field twice or a row past its group's most is refused whole.
 
 A named filter is typed by its name, `module.name`. When the form is drawn
 again, by a button or by a refused save, each parameter of the filter gets a
@@ -133,38 +141,58 @@ row that takes one of the view's arguments or a constant. A row with neither,
 for a parameter the named filter does not have, is dropped. While the module is
 disabled the rows are kept as they are.
 
-The form holds every member of a view definition. Should a stored view ever say
-something the form cannot give back, it is shown read-only with all it says and
-a save is refused, so nothing is dropped from it. It can still be previewed and
-deleted.
+### What can be written
+
+Beside the form is what can be written for the type in it: its fields and the
+operators each takes, the record facts, `@value`, the paths through a
+reference, the reverse steps into the type, the named paths and named filters
+of the enabled modules, and the lists. The inputs for a type, a template, a
+column, a sort key, a list, a path rule and a named filter offer the same to
+choose from. "Show paths" draws them for a type just typed. Closed types and
+fields, an account's `password` and `epoch_id` among them, and fields an access
+callback governs are not listed. Paths more than one reference away and the
+keys of a list's order are not listed either. What is not listed may still be
+typed; the core judges it.
+
+### Saving
+
+A form carries the revision of the view it was opened at, through every button
+and every refusal. If someone else has saved the view since, it is not saved:
+open the view again. A form whose signature no longer checks is answered with
+a new one and says to compare with the stored view first. A new view cannot
+take the name of one that exists.
+
+A view's name can be changed in its form. A changed name is saved only with
+the present one typed in the box beside it. The view stays the one it was, so
+its history and what is granted on it stay with it; `/v/<old name>` stops
+answering, and layouts, menus and links that name the old one are not
+rewritten and show nothing. A name another view has is refused.
 
 Turning access checks off, for the whole view or on a path, takes the
 permission `core.view.unchecked`, and a save takes two steps. The first saves
 nothing and shows what the core says the change does, marked high risk. The
-second saves it, when the view's name is typed and the change is still the one
-that was shown; otherwise the lines are shown again. Without the permission
-the first step is refused.
+second saves it, when the view's name (the new one, for a rename) is typed and
+the change is still the one that was shown; otherwise the lines are shown
+again. Without the permission the first step is refused.
 
-A view's name can be changed in its form. A changed name is saved only with the
-present one typed in the box beside it. The view stays the one it was, so its
-history and what is granted on it stay with it; `/v/<old name>` stops answering,
-and layouts, menus and links that name the old one are not rewritten and show
-nothing. A new view is made at `/admin/views/+new`, so no name is reserved.
+A view is deleted with its name typed. `/admin/undo` does not take a view
+back.
 
-A form carries the revision of the view it was opened at, through every button
-and every refusal. If someone else has saved the view since, it is not saved:
-open the view again.
+A view that no longer runs, because a type or a module it names has changed,
+is said so at the head of its form, and is changed and saved there. Should a
+stored view ever say something the form cannot give back, it is shown
+read-only with all it says and a save is refused, so nothing is dropped from
+it; it can still be previewed and deleted.
 
-A view that no longer runs, because a type or a module it names has changed, is
-said so at the head of its form, and where the form can say all of it, it is
-changed and saved there.
+### Preview and the public page
 
-A preview runs the saved view, published or not, as the signed-in editor, so it
-shows that person's rows and no one else's, drawn as a page whatever the view gives.
-A view with checks off shows more than that, so a preview of it takes
-`core.view.unchecked` on the view. It
-is shown in a sandboxed frame: what a template prints runs and posts nothing
-on the admin page.
+A preview runs the saved view, published or not, as the signed-in editor, so
+it shows that person's rows and no one else's, drawn as a page whatever the
+view gives. It takes an example value for each argument a visitor or the
+address supplies. A view with checks off shows more than the editor's own
+permissions would, so a preview of it takes `core.view.unchecked` on the view.
+It is shown in a sandboxed frame: what a template prints runs and posts
+nothing on the admin page.
 
 `/v/<name>` runs the published view for whoever asks. The query carries the
 arguments, `sort` and `page`; it sets no cap and no row budget. A page is the

@@ -21,8 +21,9 @@
 /**
  * @file
  *
- * The pages of views: the editor under /admin/views and the public page of a
- * view under /v/<name>. Not a public header.
+ * The pages of views: under /admin/views the list, the editor of one view (a
+ * new one at /admin/views/+new), its preview, rename and delete; and under
+ * /v/<name> the public page of a view. Not a public header.
  */
 
 #ifndef GHOTI_IO_GDEFWEB_VIEWS_H
@@ -44,9 +45,10 @@ int gdefweb_views_path(const char * path);
 
 /**
  * @brief Serve a path under /admin/views: the list of views, one view's form,
- * and the posts of that form (save, delete, preview). A page that is not there,
- * or not for this person, is the answer unknown_admin() gives. Returns 0 with
- * @p out filled, or -1 for an error that is not the person's.
+ * and the posts of that form (save, the row buttons, delete, preview). A page
+ * that is not there, or not for this person, is the answer unknown_admin()
+ * gives. Returns 0 with @p out filled, or -1 for an error that is not the
+ * person's.
  */
 int gdefweb_views_serve(const GDEFWEB_Allocator * alloc, GDEFCORE_Catalog * catalog,
     GDEFCORE_Request * request, GDEFCORE_Keyring * keyring, const uint8_t * root,

@@ -1097,6 +1097,92 @@ class ViewsAdmin : public Edge {
     return PostRaw(("/admin/views/" + name).c_str(), cookie,
         "token=" + TokenOf(edit.body, "preview") + "&do=preview" + rest);
   }
+
+  void Toggle(const char * name, bool on) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, on ? gdefcore_module_enable(host_, cs, name, strlen(name))
+                              : gdefcore_module_disable(host_, cs, name, strlen(name)));
+    char * confirm = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_confirmation(cs, &confirm, &n));
+    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, confirm, n);
+    size_t why_n = 0;
+    const char * why = gdefcore_changeset_refusal(cs, &why_n);
+    ASSERT_EQ(GDEFCORE_OK, rc) << name << ": " << std::string(why ? why : "", why_n);
+    gdefcore_text_free(catalog, confirm);
+    gdefcore_changeset_destroy(cs);
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  static GDEFCORE_Field Reference(const char * name, const char * const * to, const size_t * len) {
+    GDEFCORE_Field f = Field(name, 0, 0);
+    f.type = GDEFSTOR_FIELD_REFERENCE;
+    f.targets = to;
+    f.target_lens = len;
+    f.target_count = 1;
+    return f;
+  }
+
+  void Define(const char * type, const std::vector<GDEFCORE_Field> & fields) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, type, strlen(type),
+                               GDEFCORE_TYPE_CONTENT, fields.data(), fields.size()));
+    gdefcore_catalog_destroy(catalog);
+  }
+
+  /* Dishes, chefs and reviews, with the two modules over them. */
+  void Kitchen() {
+    static const char * const chef[] = {"site.chef"};
+    static const char * const dish[] = {"site.dish"};
+    static const char * const account[] = {"core.account"};
+    static const size_t chef_len[] = {9};
+    static const size_t dish_len[] = {9};
+    static const size_t account_len[] = {12};
+    Open();
+    GDEFCORE_Field stars = Field("stars", 0, 0);
+    stars.type = GDEFSTOR_FIELD_INTEGER;
+    Define("site.chef", {Field("name", 0, 0), stars, Field("pin", 0, 0)});
+    GDEFCORE_Field sku = Field("sku", 0, 0);
+    GDEFCORE_Field lines = Field("lines", 0, 1);
+    lines.type = GDEFSTOR_FIELD_GROUP;
+    lines.children = &sku;
+    lines.child_count = 1;
+    Define("site.dish", {Field("title", 0, 0), Field("tags", 0, 1), Field("secret", 0, 0),
+                            Reference("chef", chef, chef_len),
+                            Reference("private", chef, chef_len), lines});
+    Define("site.review", {Field("body", 0, 0), Reference("about", dish, dish_len),
+                              Reference("also", dish, dish_len), Reference("rated", dish, dish_len),
+                              Reference("by", account, account_len)});
+    UseHost();
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, HelpManifest));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, GuardManifest));
+    Toggle("help", true);
+    Toggle("guard", true);
+  }
+
+  /* The form of a new view of @p type, after its button for the paths. */
+  std::string Help(const char * type) {
+    const Reply blank = Get("/admin/views/+new", ada_);
+    const Reply shown = Press(blank.body, "show-paths", ada_, {{"type", type}});
+    EXPECT_EQ(200, shown.status) << shown.body;
+    return shown.body;
+  }
+
+  /* Whether the core accepts @p d, a view of @p base; its reason if not. */
+  std::string Why(const char * base, const GDEFCORE_ViewDef & d) {
+    GDEFCORE_Catalog * catalog = Catalog();
+    GDEFCORE_ViewDef def = d;
+    char why[512] = "";
+    def.name = "offered";
+    def.name_len = 7;
+    def.base = base;
+    def.base_len = strlen(base);
+    const GDEFCORE_Result rc = gdefcore_viewdef_validate(catalog, &def, why, sizeof why);
+    gdefcore_catalog_destroy(catalog);
+    return rc == GDEFCORE_OK ? std::string() : std::string("refused: ") + why;
+  }
 };
 
 /* French for a request that says `where`, and links that say it. */
@@ -3092,98 +3178,9 @@ std::vector<std::string> Review(const std::string & step) {
   return out;
 }
 
-class ViewsHelp : public ViewsAdmin {
- protected:
-  void Toggle(const char * name, bool on) {
-    GDEFCORE_Catalog * catalog = Catalog();
-    GDEFCORE_Changeset * cs = NULL;
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
-    ASSERT_EQ(GDEFCORE_OK, on ? gdefcore_module_enable(host_, cs, name, strlen(name))
-                              : gdefcore_module_disable(host_, cs, name, strlen(name)));
-    char * confirm = NULL;
-    size_t n = 0;
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_confirmation(cs, &confirm, &n));
-    const GDEFCORE_Result rc = gdefcore_changeset_apply(cs, confirm, n);
-    size_t why_n = 0;
-    const char * why = gdefcore_changeset_refusal(cs, &why_n);
-    ASSERT_EQ(GDEFCORE_OK, rc) << name << ": " << std::string(why ? why : "", why_n);
-    gdefcore_text_free(catalog, confirm);
-    gdefcore_changeset_destroy(cs);
-    gdefcore_catalog_destroy(catalog);
-  }
-
-  static GDEFCORE_Field Reference(const char * name, const char * const * to, const size_t * len) {
-    GDEFCORE_Field f = Field(name, 0, 0);
-    f.type = GDEFSTOR_FIELD_REFERENCE;
-    f.targets = to;
-    f.target_lens = len;
-    f.target_count = 1;
-    return f;
-  }
-
-  void Define(const char * type, const std::vector<GDEFCORE_Field> & fields) {
-    GDEFCORE_Catalog * catalog = Catalog();
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, type, strlen(type),
-                               GDEFCORE_TYPE_CONTENT, fields.data(), fields.size()));
-    gdefcore_catalog_destroy(catalog);
-  }
-
-  /* Dishes, chefs and reviews, with the two modules over them. */
-  void Kitchen() {
-    static const char * const chef[] = {"site.chef"};
-    static const char * const dish[] = {"site.dish"};
-    static const char * const account[] = {"core.account"};
-    static const size_t chef_len[] = {9};
-    static const size_t dish_len[] = {9};
-    static const size_t account_len[] = {12};
-    Open();
-    GDEFCORE_Field stars = Field("stars", 0, 0);
-    stars.type = GDEFSTOR_FIELD_INTEGER;
-    Define("site.chef", {Field("name", 0, 0), stars, Field("pin", 0, 0)});
-    GDEFCORE_Field sku = Field("sku", 0, 0);
-    GDEFCORE_Field lines = Field("lines", 0, 1);
-    lines.type = GDEFSTOR_FIELD_GROUP;
-    lines.children = &sku;
-    lines.child_count = 1;
-    Define("site.dish", {Field("title", 0, 0), Field("tags", 0, 1), Field("secret", 0, 0),
-                            Reference("chef", chef, chef_len),
-                            Reference("private", chef, chef_len), lines});
-    Define("site.review", {Field("body", 0, 0), Reference("about", dish, dish_len),
-                              Reference("also", dish, dish_len), Reference("rated", dish, dish_len),
-                              Reference("by", account, account_len)});
-    UseHost();
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, HelpManifest));
-    ASSERT_EQ(GDEFCORE_OK, gdefcore_module_install_guest(host_, GuardManifest));
-    Toggle("help", true);
-    Toggle("guard", true);
-  }
-
-  /* The form of a new view of @p type, after its button for the paths. */
-  std::string Help(const char * type) {
-    const Reply blank = Get("/admin/views/+new", ada_);
-    const Reply shown = Press(blank.body, "show-paths", ada_, {{"type", type}});
-    EXPECT_EQ(200, shown.status) << shown.body;
-    return shown.body;
-  }
-
-  /* Whether the core accepts @p d, a view of @p base; its reason if not. */
-  std::string Why(const char * base, const GDEFCORE_ViewDef & d) {
-    GDEFCORE_Catalog * catalog = Catalog();
-    GDEFCORE_ViewDef def = d;
-    char why[512] = "";
-    def.name = "offered";
-    def.name_len = 7;
-    def.base = base;
-    def.base_len = strlen(base);
-    const GDEFCORE_Result rc = gdefcore_viewdef_validate(catalog, &def, why, sizeof why);
-    gdefcore_catalog_destroy(catalog);
-    return rc == GDEFCORE_OK ? std::string() : std::string("refused: ") + why;
-  }
-};
-
 /* The offered paths, lists, records and filters of a type are these and no
  * others: nothing closed, nothing governed, nothing of a disabled module. */
-TEST_F(ViewsHelp, TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith) {
+TEST_F(ViewsAdmin, TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith) {
   Kitchen();
   ASSERT_FALSE(HasFatalFailure());
   const std::string page = Help("site.dish");
@@ -3264,13 +3261,18 @@ TEST_F(ViewsHelp, TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith) {
 
 /* Every path, sort key, list, record and filter offered is one the core takes
  * in a view of one column. */
-TEST_F(ViewsHelp, EveryOfferedPathIsAccepted) {
+TEST_F(ViewsAdmin, EveryOfferedPathIsAccepted) {
   Kitchen();
   ASSERT_FALSE(HasFatalFailure());
   for (const char * base : {"site.dish", "core.account"}) {
     const std::string page = Help(base);
     const std::vector<std::string> paths = Offered(page, "view-paths");
     ASSERT_FALSE(paths.empty()) << base;
+    if (std::string(base) == "site.dish") {
+      for (const char * list : {"view-sorts", "view-lists", "view-records", "view-filters"}) {
+        ASSERT_FALSE(Offered(page, list).empty()) << list;
+      }
+    }
     /* A column under @p prefix, which a list's or a record's rule is for. */
     auto under = [&paths](const std::string & prefix) {
       for (const std::string & one : paths) {
@@ -3353,6 +3355,278 @@ TEST_F(ViewsHelp, EveryOfferedPathIsAccepted) {
       EXPECT_EQ("", Why(base, d)) << "filter " << name;
     }
   }
+}
+
+/* Every editor page is usable with scripts off: its forms carry no handler, and
+ * the one script it may load is the one every admin page does. */
+void Scriptless(const std::string & page) {
+  size_t scripts = 0;
+  size_t shared = 0;
+  for (size_t at = page.find('<'); at != std::string::npos; at = page.find('<', at + 1)) {
+    const size_t end = page.find('>', at);
+    ASSERT_NE(std::string::npos, end) << page;
+    const std::string tag = page.substr(at, end - at);
+    scripts += tag.compare(0, 7, "<script") == 0;
+    shared += tag.compare(0, 37, "<script defer src=\"/defiant.js\" integ") == 0;
+    /* Each attribute's name, its quoted value passed over. */
+    for (size_t i = tag.find(' '); i != std::string::npos && i < tag.size();) {
+      i = tag.find_first_not_of(" \n", i);
+      if (i == std::string::npos) {
+        break;
+      }
+      const size_t stop = tag.find_first_of("= \n", i);
+      EXPECT_NE(0, tag.compare(i, 2, "on")) << "an event handler: " << tag;
+      i = stop;
+      if (i != std::string::npos && tag[i] == '=') {
+        const size_t close = tag.find('"', i + 2);
+        i = close == std::string::npos ? close : close + 1;
+      }
+    }
+  }
+  EXPECT_EQ(shared, scripts) << "a script of the editor's own: " << page;
+}
+
+/* The success signal: posts, their tags, their co-authors and those writers'
+ * tags, built from an empty form by posting it, is the view code would build,
+ * and its page shows each reader what they may read. Then it is previewed,
+ * renamed and deleted, all by forms. */
+TEST_F(ViewsAdmin, TheBlogViewIsBuiltInTheEditorAndItsPageShowsIt) {
+  Open();
+  const std::string editor = Person("editor", false);
+  const std::string limited = Person("limited", false);
+
+  /* The schema of the core's blog tests. */
+  static const char * const tag[] = {"blog.tag"};
+  static const size_t tag_len[] = {8};
+  static const char * const writer[] = {"blog.writer"};
+  static const size_t writer_len[] = {11};
+  auto refs = [](const char * name, const char * const * to, const size_t * len) {
+    GDEFCORE_Field f = Field(name, 0, 1);
+    f.type = GDEFSTOR_FIELD_REFERENCE;
+    f.targets = to;
+    f.target_lens = len;
+    f.target_count = 1;
+    return f;
+  };
+  GDEFCORE_Field label = Field("label", 0, 0);
+  label.translatable = 1;
+  GDEFCORE_Field title = Field("title", 0, 0);
+  title.translatable = 1;
+  title.indexed = 1;
+  GDEFCORE_Field rank = Field("rank", 0, 0);
+  rank.type = GDEFSTOR_FIELD_INTEGER;
+  GDEFCORE_Catalog * catalog = Catalog();
+  auto define = [&](const char * type, const std::vector<GDEFCORE_Field> & fields) {
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_type_define(catalog, type, strlen(type),
+                               GDEFCORE_TYPE_CONTENT, fields.data(), fields.size()));
+  };
+  define("blog.tag", {label});
+  define("blog.writer", {Field("name", 0, 0), refs("tags", tag, tag_len)});
+  define("blog.article", {title, rank, Field("note", 0, 0), refs("tags", tag, tag_len),
+                             refs("coauthors", writer, writer_len)});
+  ASSERT_FALSE(HasFatalFailure());
+
+  /* The editor and the area's administrator read all of it; the other reader
+   * reads no green tag and not the fifth article. */
+  Allow(catalog, "blog.tag", "read", {"admin", "role-editor"});
+  Allow(catalog, "blog.writer", "read", {"admin", "role-editor", "role-limited"});
+  Allow(catalog, "blog.article", "read", {"admin", "role-editor"});
+  auto narrowed = [&](const char * name, const char * type, const char * condition) {
+    GDEFCORE_Permission p;
+    memset(&p, 0, sizeof p);
+    p.size = sizeof p;
+    p.label = name;
+    p.label_len = strlen(name);
+    p.module_name = "site";
+    p.module_name_len = 4;
+    p.action = "read";
+    p.action_len = 4;
+    p.type_name = type;
+    p.type_name_len = strlen(type);
+    p.condition_text = condition;
+    p.condition_text_len = strlen(condition);
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_declare(catalog, &p));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_access_grant(catalog, "role-limited", 12, name, strlen(name),
+                               "core.role", 9));
+  };
+  narrowed("Read tags but green", "blog.tag", "(not (= field.label \"green\"))");
+  narrowed("Read articles but 4", "blog.article", "(not (= field.rank 4))");
+  ASSERT_FALSE(HasFatalFailure());
+
+  /* The template the core's blog page is drawn with. */
+  {
+    static const char * const names[3] = {"name", "body", "kind"};
+    const char * texts[3] = {"blog-lines",
+        "<% use view; for (row : view.rows) {\n"
+        "  print(row.title.value); print(\" [\");\n"
+        "  for (t : row.tags.items) { print(t.label.value); print(\",\"); }\n"
+        "  print(\"]\");\n"
+        "  for (c : row.coauthors.items) {\n"
+        "    print(\" \"); print(c.name.value); print(\"(\");\n"
+        "    for (t : c.tags.items) { print(t.label.value); print(\",\"); }\n"
+        "    print(\")\");\n"
+        "  }\n"
+        "  print(\";\\n\");\n"
+        "} %>",
+        "core.viewresult"};
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    GDEFCORE_Value values[3];
+    size_t lens[3];
+    memset(values, 0, sizeof values);
+    for (int i = 0; i < 3; i++) {
+      lens[i] = strlen(texts[i]);
+      values[i].size = sizeof values[i];
+      values[i].field = names[i];
+      values[i].field_len = strlen(names[i]);
+      values[i].texts = &texts[i];
+      values[i].text_lens = &lens[i];
+      values[i].count = 1;
+    }
+    GDEFCORE_Changeset * cs = NULL;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog, "core.template", 13, id, NULL));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_entity_save(cs, id, strlen(id), "en", 2, values, 3));
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, "core.template", 13));
+    gdefcore_changeset_destroy(cs);
+  }
+
+  /* A published record of @p type. */
+  using Content = std::vector<std::pair<const char *, std::vector<std::string>>>;
+  auto make = [&](const char * type, const Content & content) {
+    char id[GDEFCORE_PUBLIC_ID_LEN + 1] = "";
+    std::vector<std::vector<const char *>> texts(content.size());
+    std::vector<std::vector<size_t>> lens(content.size());
+    std::vector<GDEFCORE_Value> values(content.size());
+    for (size_t i = 0; i < content.size(); i++) {
+      for (const std::string & one : content[i].second) {
+        texts[i].push_back(one.data());
+        lens[i].push_back(one.size());
+      }
+      values[i] = {sizeof(GDEFCORE_Value), content[i].first, strlen(content[i].first),
+          texts[i].data(), lens[i].data(), texts[i].size()};
+    }
+    GDEFCORE_Changeset * cs = NULL;
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_entity_create(catalog, type, strlen(type), id, NULL));
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    EXPECT_EQ(GDEFCORE_OK,
+        gdefcore_entity_save(cs, id, strlen(id), "en", 2, values.data(), values.size()));
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_prepare(catalog, NULL, 0, &cs));
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_entity_publish(cs, id, strlen(id)));
+    EXPECT_EQ(GDEFCORE_OK, gdefcore_changeset_apply(cs, NULL, 0));
+    gdefcore_changeset_destroy(cs);
+    return std::string(id);
+  };
+  const std::string red = make("blog.tag", {{"label", {"red"}}});
+  const std::string blue = make("blog.tag", {{"label", {"blue"}}});
+  const std::string green = make("blog.tag", {{"label", {"green"}}});
+  const std::vector<std::string> tags = {red, blue, green};
+  const std::vector<std::string> writers = {
+      make("blog.writer", {{"name", {"ann"}}, {"tags", {red}}}),
+      make("blog.writer", {{"name", {"bo"}}, {"tags", {blue, green}}}),
+      make("blog.writer", {{"name", {"cy"}}})};
+  /* Each has two of the three tags and two of the three writers. */
+  for (int i = 0; i < 5; i++) {
+    make("blog.article",
+        {{"title", {"a00" + std::to_string(i)}}, {"rank", {std::to_string(i)}},
+            {"note", {"n" + std::to_string(i)}}, {"tags", {tags[i % 3], tags[(i + 1) % 3]}},
+            {"coauthors", {writers[i % 2], writers[2]}}});
+  }
+  ASSERT_FALSE(HasFailure());
+  gdefcore_catalog_destroy(catalog);
+
+  /* From the empty form, by its buttons alone. */
+  const Reply blank = Get("/admin/views/+new", ada_);
+  Scriptless(blank.body);
+  Reply page = Press(blank.body, "show-paths", ada_, {{"name", "blog"}, {"type", "blog.article"}});
+  Scriptless(page.body);
+  page = Press(page.body, "remove-filter-0", ada_);
+  page = Press(page.body, "add-col", ada_, {{"col0_field", "title"}});
+  page = Press(page.body, "add-col", ada_, {{"col1_field", "tags.label"}});
+  page = Press(page.body, "add-col", ada_, {{"col2_field", "coauthors.name"}});
+  Scriptless(page.body);
+  const Reply made = Press(page.body, "save", ada_,
+      {{"col3_field", "coauthors.tags.label"}, {"sort0_name", "rank"}, {"sort0_label", "By rank"},
+          {"sort0_key0_path", "rank"}, {"template", "blog-lines"}, {"limit", "200"}});
+  ASSERT_EQ(303, made.status) << made.body;
+
+  /* What code would build. */
+  const char * const paths[4] = {"title", "tags.label", "coauthors.name", "coauthors.tags.label"};
+  GDEFCORE_ViewDef_Field fields[4] = {};
+  for (int i = 0; i < 4; i++) {
+    fields[i].size = sizeof fields[i];
+    fields[i].path = paths[i];
+    fields[i].path_len = strlen(paths[i]);
+  }
+  const GDEFCORE_ViewDef_SortKey key = {sizeof key, "rank", 4, 0};
+  const GDEFCORE_ViewDef_Sort sort = {sizeof sort, "rank", 4, "By rank", 7, &key, 1};
+  GDEFCORE_ViewDef built;
+  gdefcore_viewdef_init(&built);
+  built.name = "blog";
+  built.name_len = 4;
+  built.base = "blog.article";
+  built.base_len = 12;
+  built.fields = fields;
+  built.field_count = 4;
+  built.filters = NULL;
+  built.filter_count = 0;
+  built.sorts = &sort;
+  built.sort_count = 1;
+  built.template_name = "blog-lines";
+  built.template_name_len = 10;
+  built.page_size = 200;
+  {
+    GDEFCORE_Catalog * c = Catalog();
+    char * text = NULL;
+    size_t n = 0;
+    ASSERT_EQ(GDEFCORE_OK, gdefcore_viewdef_explain(c, &built, &text, &n, NULL, 0));
+    EXPECT_EQ(std::string(text, n), Stored("blog"));
+    gdefcore_text_free(c, text);
+    gdefcore_catalog_destroy(c);
+    GDEFCORE_ViewDef * stored = Definition("blog");
+    ASSERT_NE(nullptr, stored);
+    EXPECT_TRUE(gdefcore_viewdef_same(&built, stored));
+    gdefcore_viewdef_def_free(stored);
+  }
+
+  /* Each reader's page; the second is shown strictly less. */
+  const std::string all =
+      "a000 [red,blue,] ann(red,) cy();\n"
+      "a001 [blue,green,] bo(blue,green,) cy();\n"
+      "a002 [green,red,] ann(red,) cy();\n"
+      "a003 [red,blue,] bo(blue,green,) cy();\n"
+      "a004 [blue,green,] ann(red,) cy();\n";
+  const std::string less =
+      "a000 [red,blue,] ann(red,) cy();\n"
+      "a001 [blue,] bo(blue,) cy();\n"
+      "a002 [red,] ann(red,) cy();\n"
+      "a003 [red,blue,] bo(blue,) cy();\n";
+  const Reply whole = Get("/v/blog", editor);
+  ASSERT_EQ(200, whole.status) << whole.raw;
+  EXPECT_TRUE(Has(whole.body, ("<h1>blog</h1>" + all + "</body>").c_str())) << whole.body;
+  const Reply part = Get("/v/blog", limited);
+  ASSERT_EQ(200, part.status) << part.raw;
+  EXPECT_TRUE(Has(part.body, ("<h1>blog</h1>" + less + "</body>").c_str())) << part.body;
+
+  /* Previewed, renamed and deleted, each by a form. */
+  const Reply edit = Get("/admin/views/blog", ada_);
+  Scriptless(edit.body);
+  const Reply preview = Press(edit.body, "preview", ada_);
+  Scriptless(preview.body);
+  EXPECT_TRUE(Has(preview.body, "<p>5 rows match; 5 are shown.</p>")) << preview.body;
+  EXPECT_TRUE(Has(preview.body, "a004 [blue,green,] ann(red,) cy();")) << preview.body;
+  const Reply renamed =
+      Press(edit.body, "save", ada_, {{"name", "journal"}, {"old_name", "blog"}});
+  ASSERT_EQ(303, renamed.status) << renamed.body;
+  EXPECT_EQ(404, Get("/v/blog", editor).status);
+  EXPECT_TRUE(Has(Get("/v/journal", editor).body, all.c_str()));
+  const Reply moved = Get("/admin/views/journal", ada_);
+  Scriptless(moved.body);
+  const Reply deleted = Press(moved.body, "delete", ada_, {{"confirm", "journal"}});
+  ASSERT_EQ(303, deleted.status) << deleted.body;
+  EXPECT_EQ(404, Get("/v/journal", editor).status);
+  EXPECT_TRUE(NotThere(Get("/admin/views/journal", ada_)));
 }
 
 int main(int argc, char ** argv) {

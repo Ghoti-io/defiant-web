@@ -469,8 +469,8 @@ plant rename-as-a-new-save $V testViews "$T_RENAME" \
 # ---- what can be written -----------------------------------------------------
 
 H=src/viewhelp.c
-T_HELP='ViewsHelp.TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith'
-T_EVERY='ViewsHelp.EveryOfferedPathIsAccepted'
+T_HELP='ViewsAdmin.TheHelpOffersWhatAViewOfTheTypeCanBeWrittenWith'
+T_EVERY='ViewsAdmin.EveryOfferedPathIsAccepted'
 
 # A governed reference is offered as a way to the records it names.
 PLANT_NEED_TEXT='a governed reverse step'
@@ -501,5 +501,14 @@ PLANT_NEED_TEXT='refused: '
 plant help-sorts-by-a-list $H testViews "$T_EVERY" \
   '  if (through == 0 && !f->personal) {' \
   '  if (!f->personal) {'
+
+# ---- the blog view, built by forms -------------------------------------------
+
+# The editor needs a script after all.
+PLANT_NEED_TEXT='an event handler'
+plant editor-takes-a-handler $V testViews \
+  'ViewsAdmin.TheBlogViewIsBuiltInTheEditorAndItsPageShowsIt' \
+  '#define SAVE_BUTTON "<p><button' \
+  '#define SAVE_BUTTON "<p onclick=\"s()\"><button'
 
 plant_finish

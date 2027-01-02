@@ -21,33 +21,31 @@
 /**
  * @file
  *
- * Views in the browser (CAP-2). /admin/views lists the stored view definitions
- * and draws one form for a view (viewform.h): its type, columns, lists, filters,
- * sorts, arguments, what a run gives, the template and the page size, with the
- * type's fields and what else can be written for it beside it (viewhelp.h). Who sees what
- * (checks off, path rules, actions, a permission) is among its rows. A save
- * that turns checks off is shown the core's confirmation and applied only when
- * it comes back with the view's name typed; a preview of such a view takes the
- * permission to write one. Every action is
- * a signed form that works with scripts off. A save is one changeset that the
- * core validates, so a refusal comes back with the core's words and the form is
- * drawn again with what was typed. A row button draws the form again and saves
- * nothing, and every redraw of a posted form carries the token it was posted
- * with, so the revision it was opened at still holds. A stored view's name can
- * be changed, with the present one typed: the same view, renamed. A new view's
- * form is at /admin/views/+new, which is no view's name.
+ * Views in the browser. /admin/views lists the stored view definitions and
+ * draws one form for a view (viewform.h): every member of a definition, with
+ * what can be written for its type beside it (viewhelp.h). The page only builds
+ * a GDEFCORE_ViewDef; the core validates it and decides who may write it
+ * (GDEFCORE_VIEW_EDIT, asked of the changeset as well as the route), and a
+ * refusal comes back in the core's words with the form as it was typed.
  *
- * A stored definition may say more than the form can. It is shown read-only
- * and is not saved from here: the form is filled from it, a definition is built
- * from the filled form, and unless gdefcore_viewdef_explain() gives one text
- * for both, saving would drop something.
+ * Every action is a signed form that works with scripts off. A row button draws
+ * the form again and saves nothing, and every redraw of a posted form carries
+ * the token it was posted with, so the revision it was opened at still holds.
+ * A save is one changeset. One that turns checks off is shown the core's
+ * confirmation and applied only when that comes back with the view's name
+ * typed. A stored view's name is changed with the present one typed: the same
+ * view, renamed. A new view's form is at /admin/views/+new, which is no view's
+ * name.
+ *
+ * The form holds every member the core stores. As a backstop a save still
+ * never drops one: the form is filled from the stored view, a definition is
+ * built from it, and unless the two say the same the view is shown read-only.
  *
  * A preview runs the saved view, published or not, as the signed-in editor with
- * example argument values, and shows what it drew in a sandboxed frame: a template is site data
- * and nothing it prints acts on the admin page. /v/<name> serves a view to a
- * visitor (gdefcore_viewrun()). Who may write a view is the permission
- * GDEFCORE_VIEW_EDIT, which the core asks of the changeset as well as the
- * route.
+ * example argument values, and shows what it drew in a sandboxed frame: a
+ * template is site data and nothing it prints acts on the admin page. A preview
+ * of a view with checks off takes the permission to write one. /v/<name> serves
+ * the published view to a visitor (gdefcore_viewrun()).
  */
 
 #include "views.h"
